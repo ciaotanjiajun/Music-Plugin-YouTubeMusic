@@ -1,7 +1,7 @@
 /**
  * @id ytmusic
  * @name YouTube Music
- * @version 2026.12.24
+ * @version 2026.12.24.2
  * @author ciaotanjiajun
  * @description YouTube Music 在线源
  * @capabilities search,track,stream,lyric,playlist,playlist.readonly,comment,comment.readonly,recommend,chart,artist,album,auth,auth.cookie
