@@ -12,12 +12,12 @@ jobs:
       - name: fetch
         shell: bash
         run: |
-          node debug-dump2.js
+          node debug-dump3.js
       - name: commit
         shell: bash
         run: |
           git config user.name 'github-actions'
           git config user.email 'github-actions@users.noreply.github.com'
-          git add debug2.txt base_ias.js
-          git commit -m 'debug: player_ias dump' || true
+          git add debug3.txt
+          git commit -m 'debug: old nsig dump' || true
           git push origin HEAD:debug/nsig
