@@ -1,20 +1,23 @@
 /**
  * @id ytmusic
  * @name YouTube Music
- * @version 2026.12.24.1
+ * @version 2026.12.24
  * @author ciaotanjiajun
- * @description YouTube Music 在线源 | 统一协议 v1 | Windows / Android 共用同一份纯 JavaScript 插件，联网统一经 musicHost.request
- * @capabilities search,track,stream,lyric,recommend,recommend.public,chart,artist,album,auth,auth.cookie
+ * @description YouTube Music 在线源
+ * @capabilities search,track,stream,lyric,playlist,playlist.readonly,comment,comment.readonly,recommend,recommend.public,chart,artist,album,auth,auth.cookie
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js
  */
 
 // 插件版本号单一来源：头部 @version 与 handshake 返回值均从这里读取。
 // 正式版 YYYY.MM.DD（普通 GitHub Release）；测试版 YYYY.MM.DD.N（Pre-release）。
-const PLUGIN_VERSION = '2026.12.24.1';
+const PLUGIN_VERSION = '2026.12.24';
 const PROTOCOL_VERSION = 1;
 const CAPABILITIES = [
-  'search', 'track', 'stream', 'lyric', 'recommend', 'recommend.public',
-  'chart', 'artist', 'album', 'auth', 'auth.cookie',
+  'search', 'track', 'stream', 'lyric',
+  'playlist', 'playlist.readonly',
+  'comment', 'comment.readonly',
+  'recommend', 'recommend.public', 'chart', 'artist', 'album',
+  'auth', 'auth.cookie',
 ];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
   + '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -420,6 +423,21 @@ function sanitizeCookie(raw) {
     keep.push(k + '=' + v);
   }
   return keep.join('; ');
+}
+function normalizeCookieInput(raw) {
+  const s = toStr(raw).replace(/^\s*cookie\s*:\s*/i, '').trim();
+  if (!s) return '';
+  // 兼容只粘贴 __Secure-3PAPISID 的 Value（宿主登录页当前把 ytmusic 字段名写死成 MUSIC_U）。
+  const knownCookie = /(?:^|;)\s*(?:__Secure-3PAPISID|__Secure-1PAPISID|SAPISID|SID|HSID|SSID|APISID|LOGIN_INFO)\s*=/i.test(s);
+  const looksLikeNameValue = /^[A-Za-z0-9_.\-]+\s*=/.test(s);
+  if (!knownCookie && !looksLikeNameValue && s.indexOf(';') < 0
+    && /^[A-Za-z0-9._\-\/+=%]+$/.test(s) && s.length >= 12) {
+    return '__Secure-3PAPISID=' + s;
+  }
+  return s;
+}
+function cookieHelpText() {
+  return 'Cookie 获取步骤：浏览器打开 https://music.youtube.com 并登录 Google 账号 → F12 → Application/应用 → Cookies → https://music.youtube.com → 复制 __Secure-3PAPISID 的 Value，或复制整串 Cookie（必须包含 __Secure-3PAPISID=...）。注意：字段名是 __Secure-3PAPISID，不是 MUSIC_U。';
 }
 function cookieString() {
   const base = sanitizeCookie(state.cookie);
@@ -2441,27 +2459,70 @@ function lineStartMs(line) {
   }
   return { ok: false, ms: 0 };
 }
-function buildTimedLrc(data) {
+function sideTextFromRow(row, kind) {
+  const r = asMap(row);
+  const names = kind === 'translated'
+    ? ['translatedLyricLine', 'translationLine', 'translatedLyric', 'translatedText',
+      'translation', 'translatedLyrics']
+    : ['romajiLine', 'romanizedLyricLine', 'romanizedLyric', 'romaji', 'romanizedText',
+      'romanization', 'romanizedLyrics'];
+  for (let i = 0; i < names.length; i++) {
+    const v = r[names[i]];
+    if (v === undefined || v === null) continue;
+    const s = cleanLines(txt(v));
+    if (s) return s.replace(/\r?\n/g, ' / ');
+  }
+  return '';
+}
+function buildTimedLrc(data, withRomaji) {
   const rows = asList(asMap(data).timedLyricsData);
   const lines = [];
+  const transLines = [];
+  const romaLines = [];
   let hasCue = false;
+  let missingCue = 0;
   for (let i = 0; i < rows.length; i++) {
     const row = asMap(rows[i]);
     const textRaw = row.lyricLine !== undefined ? row.lyricLine : row.text;
     const text = toStr(textRaw).replace(/\r/g, '').trim();
     const st = lineStartMs(row);
-    if (!st.ok) continue;
+    if (!st.ok) { missingCue++; continue; }
     hasCue = true;
     if (!text) continue;
+    const ts = formatLrcTime(st.ms);
     lines.push({ ms: st.ms, text: text });
+    const tr = sideTextFromRow(row, 'translated');
+    if (tr) transLines.push({ ms: st.ms, text: ts + tr });
+    if (withRomaji) {
+      const rm = sideTextFromRow(row, 'romaji');
+      if (rm) romaLines.push({ ms: st.ms, text: ts + rm });
+    }
   }
-  if (!hasCue) return { hasCue: false, lrc: '', staticLines: [] };
+  if (!hasCue) {
+    return {
+      hasCue: false,
+      lrc: '',
+      translated: '',
+      romaji: '',
+      staticLines: staticLinesFromTimed(data),
+      rowCount: rows.length,
+      lineCount: 0,
+      missingCue: missingCue,
+    };
+  }
   lines.sort(function (a, b) { return a.ms - b.ms; });
-  const out = [];
-  for (let j = 0; j < lines.length; j++) {
-    out.push(formatLrcTime(lines[j].ms) + lines[j].text);
-  }
-  return { hasCue: true, lrc: out.join('\n'), staticLines: [] };
+  transLines.sort(function (a, b) { return a.ms - b.ms; });
+  romaLines.sort(function (a, b) { return a.ms - b.ms; });
+  return {
+    hasCue: true,
+    lrc: lines.map(function (x) { return formatLrcTime(x.ms) + x.text; }).join('\n'),
+    translated: transLines.map(function (x) { return x.text; }).join('\n'),
+    romaji: romaLines.map(function (x) { return x.text; }).join('\n'),
+    staticLines: [],
+    rowCount: rows.length,
+    lineCount: lines.length,
+    missingCue: missingCue,
+  };
 }
 function staticLinesFromTimed(data) {
   const rows = asList(asMap(data).timedLyricsData);
@@ -2481,56 +2542,85 @@ function staticLyricsFromBrowse(res) {
   if (!text) text = cleanLines(txt(shelf));
   return text;
 }
-function staticToLrc(text, durationMs) {
+function staticToPlainText(text) {
+  // 静态歌词没有官方时间轴：返回纯文本（不带任何 [mm:ss] 估算时间戳），
+  // 宿主 LrcParser 解析不到时间行时会按静态文本展示，避免伪造时间轴导致高亮漂移。
   const lines = toStr(text).replace(/\r/g, '').split('\n')
     .map(function (s) { return s.trim(); })
     .filter(function (s) { return !!s; });
-  if (!lines.length) return '';
-  const total = durationMs > 5000 ? durationMs : Math.max(lines.length * 4000, 20000);
-  const step = total / lines.length;
-  const out = [];
-  for (let i = 0; i < lines.length; i++) {
-    const t = Math.floor(i * step);
-    out.push(formatLrcTime(t) + lines[i]);
-  }
-  return out.join('\n');
+  return lines.join('\n');
 }
 async function fetchLyric(id, withRomaji) {
+  const wantRomaji = withRomaji === true || withRomaji === 1 || withRomaji === '1'
+    || withRomaji === 'true';
   const rawId = rawFor(id, 'v');
   if (!rawId) return emptyLyric('曲目 ID 已失效，请重新搜索或刷新列表');
   let info = watchCache[rawId];
   if (!info || Date.now() - info.ts > 10 * 60 * 1000) {
-    try {
-      info = await fetchWatchNext(rawId);
-    } catch (e) {
-      throw e;
-    }
+    info = await fetchWatchNext(rawId);
   }
   const lyricsId = toStr(info && info.lyricsId || '');
   if (!lyricsId) {
     return emptyLyric('该歌曲暂无歌词');
   }
+  const diag = {
+    id: id,
+    lyricsId: lyricsId,
+    mobile: '未请求',
+    web: '未请求',
+    error: '',
+    timedRows: 0,
+    timedLines: 0,
+  };
   let mobileRes = null;
   let timedData = null;
   try {
     mobileRes = await ytApi('browse', { browseId: lyricsId }, { mobile: true, noAuth: true });
-    timedData = timedLyricsDataFrom(mobileRes);
-  } catch (e) {
-    hostLog('lyric 定时歌词获取失败 id=' + id + '：' + shortMsg(e));
-  }
-  if (timedData) {
-    const timed = buildTimedLrc(timedData);
-    if (timed.hasCue && timed.lrc) {
-      return {
-        lrc: timed.lrc,
-        translated: '',
-        romaji: '',
-        yrc: '',
-        ytlrc: '',
-        yromalrc: '',
-        message: '',
-      };
+    diag.mobile = 'ok';
+    try {
+      timedData = timedLyricsDataFrom(mobileRes);
+    } catch (pe) {
+      diag.error = 'timedLyricsData 解析异常：' + shortMsg(pe);
     }
+  } catch (e) {
+    diag.mobile = 'error: ' + shortMsg(e);
+    diag.error = 'mobile browse 失败：' + shortMsg(e);
+  }
+  let timedResult = null;
+  if (timedData) {
+    diag.timedRows = asList(asMap(timedData).timedLyricsData).length;
+    try {
+      timedResult = buildTimedLrc(timedData, wantRomaji);
+      diag.timedLines = timedResult.lineCount;
+      if (timedResult.hasCue && timedResult.lrc) {
+        const hasTranslated = !!timedResult.translated;
+        const hasRomaji = wantRomaji && !!timedResult.romaji;
+        let timelyMsg = '';
+        if (!hasTranslated && wantRomaji && !hasRomaji) {
+          timelyMsg = 'YouTube Music 官方歌词未提供翻译或罗马音';
+        } else if (!hasTranslated && wantRomaji) {
+          timelyMsg = 'YouTube Music 官方歌词未提供翻译';
+        } else if (wantRomaji && !hasRomaji) {
+          timelyMsg = 'YouTube Music 官方歌词未提供罗马音';
+        }
+        return {
+          lrc: timedResult.lrc,
+          translated: timedResult.translated || '',
+          romaji: hasRomaji ? timedResult.romaji : '',
+          yrc: '',
+          ytlrc: '',
+          yromalrc: '',
+          message: timelyMsg,
+        };
+      }
+      diag.error = diag.timedRows
+        ? 'timedLyricsData 缺少有效时间轴（cueRange）'
+        : 'timedLyricsData 为空';
+    } catch (pe2) {
+      diag.error = 'timed lyrics 构建异常：' + shortMsg(pe2);
+    }
+  } else if (!diag.error) {
+    diag.error = '未找到 timedLyricsData';
   }
   let staticText = '';
   if (timedData) staticText = staticLinesFromTimed(timedData).join('\n');
@@ -2538,18 +2628,28 @@ async function fetchLyric(id, withRomaji) {
   if (!staticText) {
     try {
       const webRes = await ytApi('browse', { browseId: lyricsId }, { noAuth: true });
+      diag.web = 'ok';
       staticText = staticLyricsFromBrowse(webRes);
+      if (!staticText && !diag.error) diag.error = 'web browse 未找到静态歌词';
     } catch (e2) {
-      hostLog('lyric 静态歌词获取失败 id=' + id + '：' + shortMsg(e2));
+      diag.web = 'error: ' + shortMsg(e2);
+      if (!diag.error) diag.error = 'web browse 失败：' + shortMsg(e2);
     }
+  } else if (diag.web === '未请求') {
+    diag.web = 'skipped（已从移动端取得静态文本）';
   }
   staticText = cleanLines(staticText);
-  if (!staticText) {
-    return emptyLyric('该歌曲暂无歌词');
+  if (diag.error) {
+    hostLog('lyric timed 解析异常/回退 id=' + id + ' lyricsId=' + lyricsId
+      + ' mobile=' + diag.mobile + ' web=' + diag.web
+      + ' error=' + diag.error
+      + ' timedRows=' + diag.timedRows + ' timedLines=' + diag.timedLines
+      + ' fallback=' + (staticText ? 'static' : 'none'));
   }
-  const cachedTrack = trackCache[rawId];
-  const duration = cachedTrack ? toInt(cachedTrack.durationMs, 0) : 0;
-  const lrc = staticToLrc(staticText, duration);
+  if (!staticText) {
+    return emptyLyric(diag.error ? ('该歌曲暂无可用歌词（' + diag.error + '）') : '该歌曲暂无歌词');
+  }
+  const lrc = staticToPlainText(staticText);
   if (!lrc) return emptyLyric('该歌曲暂无歌词');
   return {
     lrc: lrc,
@@ -2558,7 +2658,7 @@ async function fetchLyric(id, withRomaji) {
     yrc: '',
     ytlrc: '',
     yromalrc: '',
-    message: 'YouTube Music 仅提供无时间轴静态歌词，已按行均匀估算时间轴（不含翻译/逐字歌词）',
+    message: '仅静态歌词：YouTube Music 未提供时间轴，已按原文静态展示（未估算时间轴，不含翻译或罗马音）',
   };
 }
 
@@ -3585,6 +3685,7 @@ async function authAccount() {
       dirty = true;
       clearSessionCaches();
       saveState();
+      hostLog('auth.account 检测到 Cookie 已失效，已清理本地凭证');
       return loggedOutAccount();
     }
     throw e;
@@ -3594,18 +3695,19 @@ async function authAccount() {
     dirty = true;
     clearSessionCaches();
     saveState();
+    hostLog('auth.account 未返回有效账号，已清理本地凭证');
     return loggedOutAccount();
   }
   return acc;
 }
 async function authLoginCookie(raw) {
-  const cleaned = sanitizeCookie(raw);
+  const cleaned = sanitizeCookie(normalizeCookieInput(raw));
   if (!cleaned) {
-    throw yerr('Cookie 为空或格式不正确，请输入 music.youtube.com 的完整 Cookie', 'input');
+    throw yerr('Cookie 为空或格式不正确。' + cookieHelpText(), 'input');
   }
   const map = parseCookieMap(cleaned);
   if (!map['__Secure-3PAPISID'] && !map['__Secure-1PAPISID'] && !map['SAPISID']) {
-    throw yerr('Cookie 缺少 __Secure-3PAPISID：请先在浏览器登录 music.youtube.com，再复制完整 Cookie', 'input');
+    throw yerr('Cookie 缺少 __Secure-3PAPISID。' + cookieHelpText(), 'input');
   }
   const oldCookie = state.cookie;
   state.cookie = cleaned;
@@ -3615,7 +3717,7 @@ async function authLoginCookie(raw) {
   } catch (e) {
     state.cookie = oldCookie;
     if (e && e.authInvalid) {
-      throw yerr('Cookie 无效或已过期，未能登录 YouTube Music，请重新登录 music.youtube.com 后复制最新 Cookie', 'auth');
+      throw yerr('Cookie 无效或已过期，未能登录 YouTube Music。' + cookieHelpText(), 'auth');
     }
     if (e && (e.ytTag === 'forbidden')) {
       throw yerr('YouTube Music 拒绝验证该 Cookie（可能当前网络或地区受限），请稍后重试', 'forbidden');
@@ -3627,7 +3729,7 @@ async function authLoginCookie(raw) {
   }
   if (!acc || !acc.loggedIn) {
     state.cookie = oldCookie;
-    throw yerr('Cookie 无效或已过期，未能登录 YouTube Music，请确认已登录 music.youtube.com 并复制完整 Cookie', 'auth');
+    throw yerr('Cookie 无效或已过期，未能登录 YouTube Music。' + cookieHelpText(), 'auth');
   }
   state.cookie = cleaned;
   dirty = true;
@@ -3635,6 +3737,9 @@ async function authLoginCookie(raw) {
   saveState();
   hostLog('Cookie 登录成功');
   return { ok: true, account: acc };
+}
+function authQrUnsupported(method) {
+  return yerr('YouTube Music 不支持扫码登录（' + method + ' 未启用）。Google OAuth 设备码登录需要应用 client_id/client_secret，且无法替代 YouTube Music 的 Cookie 会话；本插件不内置密钥，因此仅支持 Cookie 登录。' + cookieHelpText(), 'unsupported');
 }
 function authLogout() {
   state.cookie = '';
@@ -3705,27 +3810,43 @@ async function dispatchInner(method, params) {
     case 'lyric.get': {
       const lid = i('id');
       if (lid <= 0) return emptyLyric('无效的曲目 ID');
-      return await fetchLyric(lid, p.withRomaji !== false);
+      let wantRomaji = true;
+      if (p.withRomaji !== undefined && p.withRomaji !== null) {
+        wantRomaji = p.withRomaji === true || p.withRomaji === 1
+          || p.withRomaji === '1' || p.withRomaji === 'true';
+      }
+      return await fetchLyric(lid, wantRomaji);
     }
     case 'playlist.get':
       return await playlistDetail(p.id !== undefined ? p.id : p.pid);
     case 'playlist.tracks': {
       if (p.ids !== undefined || p.add !== undefined || p.remove !== undefined
         || p.delete !== undefined || p.action !== undefined || p.op !== undefined) {
-        throw yerr('YouTube Music 插件为只读浏览，不支持修改歌单', 'readonly');
+        throw yerr('YouTube Music 插件歌单能力仅为只读：不支持向歌单添加、移除或改动曲目', 'readonly');
       }
       const pid = p.pid !== undefined ? p.pid : p.id;
       return await playlistTracks(pid, i('offset'), i('limit', 30));
     }
     case 'playlist.hot':
       return await hotPlaylists(i('offset'), i('limit', 30));
+    case 'playlist.user':
+      throw yerr('YouTube Music 插件歌单能力为只读浏览，暂不支持读取账号歌单列表（仅支持公开歌单详情、曲目分页与热门/榜单歌单）', 'unsupported');
+    case 'playlist.likedIds':
+      throw yerr('YouTube Music 插件歌单能力为只读浏览，暂不支持读取账号收藏歌曲列表', 'unsupported');
+    case 'playlist.create':
+    case 'playlist.subscribe':
+    case 'playlist.update':
+    case 'playlist.delete':
+    case 'playlist.reorder':
+    case 'like.set':
+      throw yerr('YouTube Music 插件歌单能力仅为只读：不支持创建、收藏、编辑、删除、排序歌单或喜欢/取消喜欢歌曲', 'readonly');
     case 'recommend.playlists':
       return await recommendPlaylists();
     case 'recommend.daily':
       return await recommendDaily();
     case 'recommend.fm':
     case 'fm.trash':
-      throw yerr('YouTube Music 插件暂不支持私人 FM', 'unsupported');
+      throw yerr('YouTube Music 插件未实现私人 FM / 不喜欢：YouTube Music 的 radio/next 队列依赖单曲种子与账号反馈令牌，当前协议无法稳定提供连续私人 FM、下一首与不喜欢；请使用每日推荐、推荐歌单或榜单', 'unsupported');
     case 'charts.list':
       return await chartsList();
     case 'artist.detail':
@@ -3738,7 +3859,7 @@ async function dispatchInner(method, params) {
       return await commentsGet(i('id'), i('offset'), i('limit', 20));
     case 'comments.add':
     case 'comments.delete':
-      throw yerr('YouTube Music 插件仅支持只读评论，不支持发布或删除评论', 'unsupported');
+      throw yerr('YouTube Music 插件评论能力仅为只读浏览：不支持发布或删除评论', 'readonly');
     case 'auth.state': {
       const has = hasCookieCredential();
       return { hasSession: has, loggedIn: has };
@@ -3749,6 +3870,14 @@ async function dispatchInner(method, params) {
       return await authLoginCookie(s('cookie', s('raw', s('value'))));
     case 'auth.logout':
       return authLogout();
+    case 'auth.qr.create':
+      throw authQrUnsupported('auth.qr.create');
+    case 'auth.qr.poll':
+      throw authQrUnsupported('auth.qr.poll');
+    case 'auth.login.phone':
+    case 'auth.sms.send':
+    case 'auth.login.sms':
+      throw yerr('YouTube Music 不支持手机号或短信验证码登录，请使用 Cookie 登录。' + cookieHelpText(), 'unsupported');
   }
   const e = new Error('method not found: ' + m);
   e.code = -32601;
@@ -3757,6 +3886,16 @@ async function dispatchInner(method, params) {
 async function dispatch(method, params) {
   try {
     return await dispatchInner(method, params);
+  } catch (e) {
+    if (e && e.authInvalid && state.cookie) {
+      state.cookie = '';
+      dirty = true;
+      clearSessionCaches();
+      saveState();
+      hostLog('检测到登录凭证失效，已清理本地 Cookie');
+      throw yerr('YouTube Music 登录状态已失效或 Cookie 已过期，请重新登录。' + cookieHelpText(), 'auth');
+    }
+    throw e;
   } finally {
     flushState();
   }
