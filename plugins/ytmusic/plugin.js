@@ -631,6 +631,22 @@ function altPlayerProfile(name) {
       },
     };
   }
+  if (name === 'web_embedded') {
+    const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)';
+    return {
+      name: 'web_embedded',
+      origin: WWW_ORIGIN,
+      clientNameHeader: '56',
+      clientVersionHeader: '2.20260708.00.00',
+      ua: ua,
+      thirdParty: { embedUrl: 'https://www.reddit.com/' },
+      client: {
+        clientName: 'WEB_EMBEDDED_PLAYER',
+        clientVersion: '2.20260708.00.00',
+        userAgent: ua,
+      },
+    };
+  }
   return null;
 }
 async function getWwwBoot(profile) {
@@ -698,15 +714,16 @@ async function ytAltPlayer(profileName, body) {
     headers['Cookie'] = 'SOCS=CAI';
   }
   const client = Object.assign({ hl: 'zh-CN', timeZone: 'UTC', utcOffsetMinutes: 0 }, profile.client);
+  if (!client.userAgent) client.userAgent = profile.ua;
   if (boot.gl) client.gl = boot.gl;
   if (boot.visitorData) client.visitorData = boot.visitorData;
-  const payload = Object.assign({}, asMap(body), {
-    context: {
-      client: client,
-      user: { lockedSafetyMode: false },
-      request: { useSsl: true },
-    },
-  });
+  const context = {
+    client: client,
+    user: { lockedSafetyMode: false },
+    request: { useSsl: true },
+  };
+  if (profile.thirdParty) context.thirdParty = profile.thirdParty;
+  const payload = Object.assign({}, asMap(body), { context: context });
   const res = await httpRaw({
     url: url,
     method: 'POST',
@@ -2091,12 +2108,12 @@ async function fetchPlayerResponse(videoId) {
   }
   // 仅在 YouTube 要求人机验证/登录验证（非常用网络出口常见）时尝试备用公开客户端；
   // 会员、地区、版权、年龄、DRM 等明确限制直接返回可读错误，不做任何绕过。
-  const botGate = isBotGateResponse(primary) || (primaryErr && primaryErr.tag === 'auth');
+  const botGate = isBotGateResponse(primary);
   if (!botGate) {
     if (primaryErr) throw primaryErr;
     throw yerr('该歌曲暂时无法播放（可能受版权、会员、地区限制或已下架）', 'unavailable');
   }
-  const order = ['android_music', 'visionos', 'tv_samsung'];
+  const order = ['android_music', 'visionos', 'tv_samsung', 'web_embedded'];
   const diag = [];
   for (let i = 0; i < order.length; i++) {
     const name = order[i];
