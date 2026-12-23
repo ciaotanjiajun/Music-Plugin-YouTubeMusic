@@ -22,8 +22,8 @@ jobs:
 
       - name: Download and commit updated plugin files
         env:
-          PLUGIN_URL: https://aka.doubaocdn.com/s/HE5BriVCgJ
-          README_URL: https://aka.doubaocdn.com/s/kPUCUw1Rrh
+          PLUGIN_URL: https://aka.doubaocdn.com/s/OT3wfDA4H4
+          README_URL: https://aka.doubaocdn.com/s/7YxPhfOAev
         run: |
           set -euo pipefail
           curl -fsSL "$PLUGIN_URL" -o plugins/ytmusic/plugin.js
@@ -34,7 +34,7 @@ jobs:
           if git diff --cached --quiet; then
             echo 'No file changes to commit'
           else
-            git commit -m "fix(ytmusic): align plugin header version with PLUGIN_VERSION for test release"
+            git commit -m "release(ytmusic): publish stable 2026.12.24 with cookie help/export and stream diagnostics [stable]"
             git push origin main
           fi
 
