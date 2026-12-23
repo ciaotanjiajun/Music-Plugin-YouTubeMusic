@@ -14,6 +14,7 @@ permissions:
 jobs:
   bootstrap:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -24,19 +25,26 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          echo 'STEP: start fetch'
           mkdir -p plugins/ytmusic
-          curl -fsSL "https://aka.doubaocdn.com/s/f2PRhJeDiJ" -o plugins/ytmusic/plugin.js
-          curl -fsSL "https://aka.doubaocdn.com/s/xrgtGAenUs" -o README.md
+          curl -4 -fsSL --connect-timeout 15 --max-time 90 --retry 2 "https://aka.doubaocdn.com/s/pAFg7W3vhO" -o plugins/ytmusic/plugin.js
+          echo 'STEP: plugin downloaded'
+          curl -4 -fsSL --connect-timeout 15 --max-time 60 --retry 2 "https://aka.doubaocdn.com/s/xrgtGAenUs" -o README.md
+          echo 'STEP: readme downloaded'
           ls -l plugins/ytmusic/plugin.js README.md
           sha256sum plugins/ytmusic/plugin.js
           node --check plugins/ytmusic/plugin.js
           grep -q '^ \* @version 2026.12.24$' plugins/ytmusic/plugin.js
+          grep -q '^ \* @description YouTube Music 在线源$' plugins/ytmusic/plugin.js
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add plugins/ytmusic/plugin.js README.md
           if git diff --cached --quiet; then echo "no changes"; else
             git commit -m "fix(ytmusic): align readonly capabilities, cookie hints, lyrics and release 2026.12.24 [stable]"
             git push origin HEAD:main
+            echo 'STEP: pushed'
           fi
           sleep 5
+          echo 'STEP: dispatch release'
           gh workflow run release-ytmusic.yml --ref main
+          echo 'STEP: dispatched'
