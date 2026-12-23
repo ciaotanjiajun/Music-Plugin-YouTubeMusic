@@ -9,16 +9,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: fetch player js
+      - name: probe
         shell: bash
         run: |
-          curl -4 -L --connect-timeout 15 --max-time 60 --retry 2 -sS -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' -o watch.html
-          node debug-dump.js
+          node debug-probe.js
       - name: commit dump
         shell: bash
         run: |
           git config user.name 'github-actions'
           git config user.email 'github-actions@users.noreply.github.com'
-          git add nsig.txt base.js
-          git commit -m 'debug: nsig dump' || true
+          git add probe.txt
+          git commit -m 'debug: probe dump' || true
           git push origin HEAD:debug/nsig
