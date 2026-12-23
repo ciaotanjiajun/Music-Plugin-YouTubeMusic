@@ -631,22 +631,6 @@ function altPlayerProfile(name) {
       },
     };
   }
-  if (name === 'web_embedded') {
-    const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)';
-    return {
-      name: 'web_embedded',
-      origin: WWW_ORIGIN,
-      clientNameHeader: '56',
-      clientVersionHeader: '2.20260708.00.00',
-      ua: ua,
-      thirdParty: { embedUrl: 'https://www.reddit.com/' },
-      client: {
-        clientName: 'WEB_EMBEDDED_PLAYER',
-        clientVersion: '2.20260708.00.00',
-        userAgent: ua,
-      },
-    };
-  }
   return null;
 }
 async function getWwwBoot(profile) {
@@ -722,7 +706,6 @@ async function ytAltPlayer(profileName, body) {
     user: { lockedSafetyMode: false },
     request: { useSsl: true },
   };
-  if (profile.thirdParty) context.thirdParty = profile.thirdParty;
   const payload = Object.assign({}, asMap(body), { context: context });
   const res = await httpRaw({
     url: url,
@@ -2113,8 +2096,7 @@ async function fetchPlayerResponse(videoId) {
     if (primaryErr) throw primaryErr;
     throw yerr('该歌曲暂时无法播放（可能受版权、会员、地区限制或已下架）', 'unavailable');
   }
-  const order = ['android_music', 'visionos', 'tv_samsung', 'web_embedded'];
-  const diag = [];
+  const order = ['android_music', 'visionos', 'tv_samsung'];
   for (let i = 0; i < order.length; i++) {
     const name = order[i];
     try {
@@ -2129,17 +2111,11 @@ async function fetchPlayerResponse(videoId) {
       const stText = playerStatusOf(alt);
       const rsText = playerReasonOf(alt);
       hostLog('player 备用客户端不可用：' + name + ' status=' + stText + ' reason=' + rsText);
-      diag.push(name + '=' + stText + (rsText ? ':' + rsText.slice(0, 80) : ''));
     } catch (e2) {
-      const em = shortMsg(e2);
-      hostLog('player 备用客户端失败：' + name + '：' + em);
-      diag.push(name + '=ERR:' + em.slice(0, 80));
+      hostLog('player 备用客户端失败：' + name + '：' + shortMsg(e2));
     }
   }
-  if (primaryErr) {
-    if (diag.length) primaryErr.message = primaryErr.message + '（备用接口：' + diag.join('；') + '）';
-    throw primaryErr;
-  }
+  if (primaryErr) throw primaryErr;
   throw yerr('该歌曲暂时无法播放（可能受版权、会员、地区限制或已下架）', 'unavailable');
 }
 async function fetchPlayerMeta(videoId) {
