@@ -23,7 +23,7 @@ jobs:
       - name: Download plugin source
         run: |
           set -euo pipefail
-          curl -fsSL 'https://aka.doubaocdn.com/s/UKlk75u320' -o plugins/ytmusic/plugin.js
+          curl -fsSL 'https://aka.doubaocdn.com/s/n2VFXvH5L2' -o plugins/ytmusic/plugin.js
           node --check plugins/ytmusic/plugin.js
           wc -c plugins/ytmusic/plugin.js
           sha256sum plugins/ytmusic/plugin.js
@@ -36,7 +36,7 @@ jobs:
           if git diff --cached --quiet; then
             echo 'plugin.js already up to date'
           else
-            git commit -m 'fix(ytmusic): diagnose alternate player profiles'
+            git commit -m 'fix(ytmusic): add android music player fallback'
             git push origin HEAD:main
           fi
       - name: Dispatch publish workflow
