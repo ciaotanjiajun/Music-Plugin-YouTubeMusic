@@ -1,0 +1,20 @@
+SEARCH http=200 bodyLen=193005
+SEARCH_RESULT [{"id":622567392315728,"name":"Dame Tu Cosita（合作音乐人：Cutty Ranks）","artists":["El Chombo"]},{"id":1153287186854128,"name":"Dame Tu Cosita (Cover)","artists":["MUSIC LAB JPN"]},{"id":3079752783129144,"name":"DAME TU COSITA","artists":["GREEN ALIEN GIRL"]},{"id":1670374290849471,"name":"dame tu cosita","artists":["Sammy Bary"]},{"id":2371249571348629,"name":"Dame Tu Cosita","artists":["Carabajal Salomón"]}]
+PLAYER client=WEB_REMIX http=200 ps=LOGIN_REQUIRED reason=请登录，以便我们确认你不是聊天机器人 keys= hls=false
+  audioFormats=0 []
+PLAYER client=ANDROID_MUSIC http=200 ps=LOGIN_REQUIRED reason=请登录 keys= hls=false
+  audioFormats=0 []
+PLOG [ytmusic] player 备用客户端不可用：android_music status=LOGIN_REQUIRED reason=请登录
+PLAYER client=VISIONOS http=200 ps=LOGIN_REQUIRED reason=请登录，以便我们确认你不是聊天机器人 keys= hls=false
+  audioFormats=0 []
+PLOG [ytmusic] player 备用客户端不可用：visionos status=LOGIN_REQUIRED reason=请登录，以便我们确认你不是聊天机器人
+PLAYER client=TVHTML5 http=200 ps=LOGIN_REQUIRED reason=请登录，以便我们确认你不是聊天机器人 keys= hls=false
+  audioFormats=0 []
+PLOG [ytmusic] player 备用客户端不可用：tv_samsung status=LOGIN_REQUIRED reason=请登录，以便我们确认你不是聊天机器人
+PLOG [ytmusic] stream.resolve 失败 id=622567392315728：YouTube 要求验证当前网络环境（当前网络出口可能受限），请切换网络或登录账号后再试
+STREAM_ERR YouTube 要求验证当前网络环境（当前网络出口可能受限），请切换网络或登录账号后再试
+---PLUGIN LOGS---
+[ytmusic] player 备用客户端不可用：android_music status=LOGIN_REQUIRED reason=请登录
+[ytmusic] player 备用客户端不可用：visionos status=LOGIN_REQUIRED reason=请登录，以便我们确认你不是聊天机器人
+[ytmusic] player 备用客户端不可用：tv_samsung status=LOGIN_REQUIRED reason=请登录，以便我们确认你不是聊天机器人
+[ytmusic] stream.resolve 失败 id=622567392315728：YouTube 要求验证当前网络环境（当前网络出口可能受限），请切换网络或登录账号后再试
