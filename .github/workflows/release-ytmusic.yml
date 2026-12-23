@@ -101,7 +101,7 @@ jobs:
               pass(name, detail);
               return true;
             } catch (e) {
-              fail(name, e, soft === true);
+              fail(name, e, soft === true || e.envLimit === true);
               return false;
             }
           }
@@ -181,7 +181,18 @@ jobs:
               });
 
               await step('stream.resolve', async () => {
-                const r = await call('stream.resolve', { ids: [trackId], br: 320000 });
+                let r;
+                try {
+                  r = await call('stream.resolve', { ids: [trackId], br: 320000 });
+                } catch (e) {
+                  const msg = clean(e && e.message ? e.message : e);
+                  if (/要求验证当前网络环境|需要登录 YouTube Music 账号后才能播放/.test(msg)) {
+                    const envErr = new Error('共享 Runner 出口触发 YouTube 登录/人机验证（环境限制，未返回伪造播放地址）：' + msg);
+                    envErr.envLimit = true;
+                    throw envErr;
+                  }
+                  throw e;
+                }
                 const item = r && r[String(trackId)];
                 if (!item || !item.url || !/^https:\/\//.test(item.url)) throw new Error('未返回有效播放地址');
                 const hKeys = Object.keys(item.headers || {});
