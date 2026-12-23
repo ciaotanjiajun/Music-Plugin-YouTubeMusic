@@ -320,6 +320,7 @@ const homepageCache = { ts: 0, value: null };
 const chartsCache = { ts: 0, value: null };
 const playlistCache = {};
 let bootCache = null;
+let wwwBootCache = null;
 function clearSessionCaches() {
   for (const k in searchCache) delete searchCache[k];
   for (const k in watchCache) delete watchCache[k];
@@ -526,6 +527,10 @@ async function ytApi(endpoint, body, opts) {
     'Referer': ORIGIN + '/',
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
   };
+  if (!mobile) {
+    headers['X-YouTube-Client-Name'] = '67';
+    headers['X-YouTube-Client-Version'] = cfg.clientVersion;
+  }
   if (cfg.visitorData) headers['X-Goog-Visitor-Id'] = cfg.visitorData;
   if (!o.noAuth && state.cookie) {
     const ah = authHeaders(ORIGIN);
@@ -566,6 +571,154 @@ async function ytApi(endpoint, body, opts) {
     throw yerr('YouTube Music 接口返回错误：' + clean(e.message || st || ('HTTP ' + code)), 'api');
   }
   return data;
+}
+
+// 播放接口备用客户端：当主 WEB_REMIX 接口被要求人机验证（云出口/非常用网络）时，
+// 使用 YouTube 公开 Innertube 接口的 TV/visionOS 客户端回退。不携带内置凭证，不绕过付费、DRM 或地区限制。
+const WWW_ORIGIN = 'https://www.youtube.com';
+const VISIONOS_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
+const TV_SAMSUNG_UA = 'Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1';
+function altPlayerProfile(name) {
+  if (name === 'visionos') {
+    return {
+      name: 'visionos',
+      origin: WWW_ORIGIN,
+      clientNameHeader: '101',
+      clientVersionHeader: '1.02',
+      ua: VISIONOS_UA,
+      client: {
+        clientName: 'VISIONOS',
+        clientVersion: '1.02',
+        deviceMake: 'Apple',
+        deviceModel: 'RealityDevice17,1',
+        osName: 'visionOS',
+        osVersion: '26.5.23O471',
+      },
+    };
+  }
+  if (name === 'tv_samsung') {
+    return {
+      name: 'tv_samsung',
+      origin: WWW_ORIGIN,
+      clientNameHeader: '7',
+      clientVersionHeader: '5.20260707',
+      ua: TV_SAMSUNG_UA,
+      client: {
+        clientName: 'TVHTML5',
+        clientVersion: '5.20260707',
+        deviceMake: 'Samsung',
+        deviceModel: 'UKS9800',
+        osName: 'Tizen',
+        osVersion: '2.4.0',
+      },
+    };
+  }
+  return null;
+}
+async function getWwwBoot(profile) {
+  if (wwwBootCache && wwwBootCache.profile === profile.name && Date.now() - wwwBootCache.ts < 30 * 60 * 1000) {
+    return wwwBootCache;
+  }
+  try {
+    const res = await httpRaw({
+      url: WWW_ORIGIN + '/',
+      method: 'GET',
+      headers: {
+        'User-Agent': profile.ua,
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      },
+    });
+    const status = toInt(res.status, 0);
+    const html = toStr(res.body);
+    if (status >= 200 && status < 400 && html) {
+      const key = matchFirst(html, /"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/);
+      const visitor = matchFirst(html, /"VISITOR_DATA"\s*:\s*"([^"]+)"/);
+      const gl = matchFirst(html, /"GL"\s*:\s*"([A-Z]{2})"/);
+      if (key) {
+        wwwBootCache = {
+          key: key,
+          visitorData: visitor,
+          gl: gl || '',
+          profile: profile.name,
+          ts: Date.now(),
+        };
+        return wwwBootCache;
+      }
+    }
+  } catch (e) {
+    hostLog('备用播放客户端配置获取失败：' + shortMsg(e));
+  }
+  return null;
+}
+async function ytAltPlayer(profileName, body) {
+  const profile = altPlayerProfile(profileName);
+  if (!profile) throw yerr('未知播放客户端配置', 'internal');
+  const musicCfg = await getBoot(false);
+  const boot = (await getWwwBoot(profile)) || {
+    key: musicCfg.key,
+    visitorData: musicCfg.visitorData,
+    gl: musicCfg.gl,
+  };
+  let url = profile.origin + '/youtubei/v1/player?prettyPrint=false&alt=json';
+  if (boot.key) url += '&key=' + encodeURIComponent(boot.key);
+  const headers = {
+    'User-Agent': profile.ua,
+    'Content-Type': 'application/json',
+    'Accept': 'application/json',
+    'Origin': profile.origin,
+    'Referer': profile.origin + '/',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    'X-YouTube-Client-Name': profile.clientNameHeader,
+    'X-YouTube-Client-Version': profile.clientVersionHeader,
+  };
+  if (boot.visitorData) headers['X-Goog-Visitor-Id'] = boot.visitorData;
+  if (state.cookie) {
+    const ah = authHeaders(profile.origin);
+    for (const k in ah) headers[k] = ah[k];
+  }
+  const client = Object.assign({ hl: 'zh-CN' }, profile.client);
+  if (boot.gl) client.gl = boot.gl;
+  if (boot.visitorData) client.visitorData = boot.visitorData;
+  const payload = Object.assign({}, asMap(body), {
+    context: {
+      client: client,
+      user: { lockedSafetyMode: false },
+      request: { useSsl: true },
+    },
+  });
+  const res = await httpRaw({
+    url: url,
+    method: 'POST',
+    headers: headers,
+    body: JSON.stringify(payload),
+  });
+  const status = toInt(res.status, 0);
+  const text = toStr(res.body);
+  if (status < 200 || status >= 300) {
+    const err = statusError(status, 'player', text);
+    if (status === 401) err.authInvalid = true;
+    throw err;
+  }
+  const data = parseJsonSafe(text);
+  if (!data || typeof data !== 'object') {
+    throw yerr('YouTube Music 返回了无法解析的数据，请稍后重试', 'parse');
+  }
+  return data;
+}
+function playerStatusOf(res) {
+  return toStr(asMap(asMap(res).playabilityStatus).status).toUpperCase();
+}
+function playerResponseOk(res) {
+  return playerStatusOf(res) === 'OK';
+}
+function playerReasonOf(res) {
+  return toStr(asMap(asMap(res).playabilityStatus).reason || '');
+}
+function isBotGateResponse(res) {
+  if (!res || playerResponseOk(res)) return false;
+  const reason = playerReasonOf(res).toLowerCase();
+  return /not a bot|unusual traffic|automated|机器人|异常流量|自动程序/.test(reason);
 }
 
 // ---------------- JSON 路径与文本提取 ----------------
@@ -1843,7 +1996,10 @@ function mapPlayabilityError(res) {
   if (status === 'OK') return null;
   let msg = '';
   let tag = 'unavailable';
-  if (/age/.test(low) || /年龄/.test(reason) && /限制|验证/.test(reason)) {
+  if (/not a bot|unusual traffic|automated|机器人|异常流量|自动程序/.test(low)) {
+    msg = 'YouTube 要求验证当前网络环境（当前网络出口可能受限），请切换网络或登录账号后再试';
+    tag = 'network';
+  } else if (/age/.test(low) || /年龄/.test(reason) && /限制|验证/.test(reason)) {
     msg = '该歌曲有年龄限制，需要登录已通过年龄验证的账号后才能播放';
     tag = 'auth';
   } else if (/not available in your country|country|region|地区|国家/.test(low)) {
@@ -1892,7 +2048,45 @@ async function fetchPlayerResponse(videoId) {
       },
     },
   };
-  return await ytApi('player', body);
+  let primary = null;
+  let primaryErr = null;
+  try {
+    primary = await ytApi('player', body);
+    primary.__streamHeaders = streamHeaders(UA, ORIGIN);
+    primary.__playerProfile = 'web_music';
+    if (playerResponseOk(primary)) return primary;
+    primaryErr = mapPlayabilityError(primary);
+  } catch (e) {
+    primaryErr = e;
+    if (!e || (e.tag !== 'auth' && e.tag !== 'forbidden' && e.tag !== 'unavailable')) throw e;
+    hostLog('player 主接口失败：' + shortMsg(e));
+  }
+  // 仅在 YouTube 要求人机验证/登录验证（非常用网络出口常见）时尝试备用公开客户端；
+  // 会员、地区、版权、年龄、DRM 等明确限制直接返回可读错误，不做任何绕过。
+  const botGate = isBotGateResponse(primary) || (primaryErr && primaryErr.tag === 'auth');
+  if (!botGate) {
+    if (primaryErr) throw primaryErr;
+    throw yerr('该歌曲暂时无法播放（可能受版权、会员、地区限制或已下架）', 'unavailable');
+  }
+  const order = ['visionos', 'tv_samsung'];
+  for (let i = 0; i < order.length; i++) {
+    const name = order[i];
+    try {
+      const profile = altPlayerProfile(name);
+      const alt = await ytAltPlayer(name, body);
+      if (playerResponseOk(alt)) {
+        alt.__streamHeaders = streamHeaders(profile.ua, profile.origin);
+        alt.__playerProfile = name;
+        hostLog('player 备用客户端成功：' + name);
+        return alt;
+      }
+      hostLog('player 备用客户端不可用：' + name + ' status=' + playerStatusOf(alt));
+    } catch (e2) {
+      hostLog('player 备用客户端失败：' + name + '：' + shortMsg(e2));
+    }
+  }
+  if (primaryErr) throw primaryErr;
+  throw yerr('该歌曲暂时无法播放（可能受版权、会员、地区限制或已下架）', 'unavailable');
 }
 async function fetchPlayerMeta(videoId) {
   const res = await fetchPlayerResponse(videoId);
@@ -1960,11 +2154,12 @@ async function trackDetailByIds(ids) {
 }
 
 // ---------------- 取流 ----------------
-function streamHeaders() {
+function streamHeaders(ua, origin) {
+  const o = origin || ORIGIN;
   return {
-    'User-Agent': UA,
-    'Referer': ORIGIN + '/',
-    'Origin': ORIGIN,
+    'User-Agent': ua || UA,
+    'Referer': o + '/',
+    'Origin': o,
   };
 }
 function parseMimeCodecs(mime) {
@@ -2026,9 +2221,9 @@ function rankAudioFormats(formats, br) {
   higher.sort(function (a, b) { return score(a) - score(b); });
   return eligible.concat(higher);
 }
-async function probeDirectUrl(url) {
+async function probeDirectUrl(url, customHeaders) {
   try {
-    const headers = streamHeaders();
+    const headers = Object.assign({}, customHeaders || streamHeaders());
     headers['Range'] = 'bytes=0-15';
     const res = await httpRaw({
       url: url,
@@ -2103,15 +2298,16 @@ async function resolveStreamForId(id, br) {
   const res = await fetchPlayerResponse(rawId);
   const playErr = mapPlayabilityError(res);
   if (playErr) throw playErr;
+  const sh = (res && res.__streamHeaders) ? res.__streamHeaders : streamHeaders();
   const sd = asMap(res.streamingData);
   const collected = collectAudioFormats(sd);
   const formats = rankAudioFormats(collected.formats, br);
   let lastProbeFailed = false;
   const limit = Math.min(formats.length, 8);
   for (let i = 0; i < limit; i++) {
-    const ok = await probeDirectUrl(formats[i].url);
+    const ok = await probeDirectUrl(formats[i].url, sh);
     if (ok) {
-      return { url: formats[i].url, headers: streamHeaders() };
+      return { url: formats[i].url, headers: sh };
     }
     lastProbeFailed = true;
   }
@@ -2122,7 +2318,7 @@ async function resolveStreamForId(id, br) {
       const hres = await httpRaw({
         url: hlsUrl,
         method: 'GET',
-        headers: streamHeaders(),
+        headers: sh,
       });
       const hs = toInt(hres.status, 0);
       const body = toStr(hres.body);
@@ -2133,7 +2329,7 @@ async function resolveStreamForId(id, br) {
             const ares = await httpRaw({
               url: finalUrl,
               method: 'GET',
-              headers: streamHeaders(),
+              headers: sh,
             });
             const ast = toInt(ares.status, 0);
             if (!(ast >= 200 && ast < 300 && toStr(ares.body).indexOf('#EXTM3U') >= 0)) {
@@ -2143,7 +2339,7 @@ async function resolveStreamForId(id, br) {
             finalUrl = hlsUrl;
           }
         }
-        return { url: finalUrl, headers: streamHeaders() };
+        return { url: finalUrl, headers: sh };
       }
     } catch (e) {
       hostLog('stream.resolve HLS 回退失败 id=' + id + '：' + shortMsg(e));
