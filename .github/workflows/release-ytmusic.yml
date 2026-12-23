@@ -17,23 +17,51 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: true
 
       - name: Fetch plugin files from uploaded sources and commit
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
-          mkdir -p plugins/ytmusic .github/workflows
-          curl -fsSL "https://aka.doubaocdn.com/s/2fmKHzA9Rp" -o plugins/ytmusic/plugin.js
-          curl -fsSL "https://aka.doubaocdn.com/s/nqN0YBa9dd" -o README.md
-          curl -fsSL "https://aka.doubaocdn.com/s/pZjxvJ9Qza" -o .github/workflows/release-ytmusic.yml
-          ls -l plugins/ytmusic/plugin.js README.md .github/workflows/release-ytmusic.yml
-          sha256sum plugins/ytmusic/plugin.js
-          node --check plugins/ytmusic/plugin.js
+          set -uo pipefail
+          log="bootstrap-status.txt"
+          echo "bootstrap started $(date -u +%FT%TZ)" > "$log"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add plugins/ytmusic/plugin.js README.md .github/workflows/release-ytmusic.yml
+          push_log() {
+            echo "--- $1" >> "$log"
+            git add -f "$log"
+            git commit -m "debug: bootstrap status" >/dev/null 2>&1 || true
+            git push origin HEAD:main >/dev/null 2>&1 || true
+          }
+          fetch() {
+            name="$1"; url="$2"; out="$3"
+            code=$(curl -sS -L --retry 3 --connect-timeout 15 --max-time 90 -o "$out" -w '%{http_code}' "$url" 2>>"$log")
+            rc=$?
+            echo "$name: curl_rc=$rc http=$code size=$(stat -c%s "$out" 2>/dev/null || echo 0)" >> "$log"
+            if [ "$rc" -ne 0 ] || [ "$code" != "200" ]; then
+              push_log "fetch failed: $name"
+              exit 1
+            fi
+          }
+          mkdir -p plugins/ytmusic .github/workflows
+          fetch plugin.js "https://aka.doubaocdn.com/s/2fmKHzA9Rp" plugins/ytmusic/plugin.js || exit 1
+          fetch README.md "https://aka.doubaocdn.com/s/nqN0YBa9dd" README.md || exit 1
+          fetch release-ytmusic.yml "https://aka.doubaocdn.com/s/pZjxvJ9Qza" .github/workflows/release-ytmusic.yml || exit 1
+          sha256sum plugins/ytmusic/plugin.js >> "$log" 2>&1
+          node --check plugins/ytmusic/plugin.js >> "$log" 2>&1
+          if [ $? -ne 0 ]; then push_log "node --check failed"; exit 1; fi
+          rm -f "$log"
+          git add -A
           if git diff --cached --quiet; then echo "no changes"; exit 0; fi
-          git commit -m "feat(ytmusic): add YouTube Music plugin source, README and release workflow"
-          git push origin HEAD:main
+          git commit -m "feat(ytmusic): add YouTube Music plugin source, README and release workflow" >/dev/null
+          if ! git push origin HEAD:main > /tmp/push.log 2>&1; then
+            echo "git push failed" > "$log"
+            cat /tmp/push.log >> "$log"
+            push_log "push failed"
+            exit 1
+          fi
           sleep 3
-          gh workflow run release-ytmusic.yml --ref main
+          gh workflow run release-ytmusic.yml --ref main >> "$log" 2>&1 || true
