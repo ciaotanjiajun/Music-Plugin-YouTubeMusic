@@ -22,7 +22,7 @@ jobs:
 
       - name: Download and commit updated plugin files
         env:
-          PLUGIN_URL: https://aka.doubaocdn.com/s/N7tHfzIQAe
+          PLUGIN_URL: https://aka.doubaocdn.com/s/HE5BriVCgJ
           README_URL: https://aka.doubaocdn.com/s/kPUCUw1Rrh
         run: |
           set -euo pipefail
@@ -34,7 +34,7 @@ jobs:
           if git diff --cached --quiet; then
             echo 'No file changes to commit'
           else
-            git commit -m "feat(ytmusic): auth cookie help/export, stream fallback diagnostics and cookie-only discovery"
+            git commit -m "fix(ytmusic): align plugin header version with PLUGIN_VERSION for test release"
             git push origin main
           fi
 
