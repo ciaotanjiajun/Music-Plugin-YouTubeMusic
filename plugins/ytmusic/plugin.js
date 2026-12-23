@@ -574,11 +574,29 @@ async function ytApi(endpoint, body, opts) {
 }
 
 // 播放接口备用客户端：当主 WEB_REMIX 接口被要求人机验证（云出口/非常用网络）时，
-// 使用 YouTube 公开 Innertube 接口的 TV/visionOS 客户端回退。不携带内置凭证，不绕过付费、DRM 或地区限制。
+// 依次使用 YouTube Music 移动客户端与 YouTube 公开 Innertube TV/visionOS 客户端回退。
+// 不携带内置凭证，不绕过付费、DRM 或地区限制。
 const WWW_ORIGIN = 'https://www.youtube.com';
 const VISIONOS_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
 const TV_SAMSUNG_UA = 'Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1';
+const ANDROID_MUSIC_UA = 'com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 11) gzip';
 function altPlayerProfile(name) {
+  if (name === 'android_music') {
+    return {
+      name: 'android_music',
+      origin: ORIGIN,
+      clientNameHeader: '61',
+      clientVersionHeader: '7.21.50',
+      ua: ANDROID_MUSIC_UA,
+      client: {
+        clientName: 'ANDROID_MUSIC',
+        clientVersion: '7.21.50',
+        androidSdkVersion: 30,
+        osName: 'Android',
+        osVersion: '11',
+      },
+    };
+  }
   if (name === 'visionos') {
     return {
       name: 'visionos',
@@ -627,6 +645,7 @@ async function getWwwBoot(profile) {
         'User-Agent': profile.ua,
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        'Cookie': 'SOCS=CAI',
       },
     });
     const status = toInt(res.status, 0);
@@ -655,11 +674,10 @@ async function ytAltPlayer(profileName, body) {
   const profile = altPlayerProfile(profileName);
   if (!profile) throw yerr('未知播放客户端配置', 'internal');
   const musicCfg = await getBoot(false);
-  const boot = (await getWwwBoot(profile)) || {
-    key: musicCfg.key,
-    visitorData: musicCfg.visitorData,
-    gl: musicCfg.gl,
-  };
+  let boot = { key: musicCfg.key, visitorData: musicCfg.visitorData, gl: musicCfg.gl };
+  if (profile.origin !== ORIGIN) {
+    boot = (await getWwwBoot(profile)) || boot;
+  }
   let url = profile.origin + '/youtubei/v1/player?prettyPrint=false&alt=json';
   if (boot.key) url += '&key=' + encodeURIComponent(boot.key);
   const headers = {
@@ -676,8 +694,10 @@ async function ytAltPlayer(profileName, body) {
   if (state.cookie) {
     const ah = authHeaders(profile.origin);
     for (const k in ah) headers[k] = ah[k];
+  } else if (profile.origin !== ORIGIN) {
+    headers['Cookie'] = 'SOCS=CAI';
   }
-  const client = Object.assign({ hl: 'zh-CN' }, profile.client);
+  const client = Object.assign({ hl: 'zh-CN', timeZone: 'UTC', utcOffsetMinutes: 0 }, profile.client);
   if (boot.gl) client.gl = boot.gl;
   if (boot.visitorData) client.visitorData = boot.visitorData;
   const payload = Object.assign({}, asMap(body), {
@@ -2076,7 +2096,7 @@ async function fetchPlayerResponse(videoId) {
     if (primaryErr) throw primaryErr;
     throw yerr('该歌曲暂时无法播放（可能受版权、会员、地区限制或已下架）', 'unavailable');
   }
-  const order = ['visionos', 'tv_samsung'];
+  const order = ['android_music', 'visionos', 'tv_samsung'];
   const diag = [];
   for (let i = 0; i < order.length; i++) {
     const name = order[i];
