@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   sync:
@@ -34,7 +35,12 @@ jobs:
           git add plugins/ytmusic/plugin.js
           if git diff --cached --quiet; then
             echo 'plugin.js already up to date'
-            exit 0
+          else
+            git commit -m 'fix(ytmusic): fallback public player clients for bot-gated networks'
+            git push origin HEAD:main
           fi
-          git commit -m 'fix(ytmusic): fallback public player clients for bot-gated networks'
-          git push origin HEAD:main
+      - name: Dispatch publish workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run release-ytmusic.yml --ref main --repo ciaotanjiajun/Music-Plugin-YouTubeMusic
