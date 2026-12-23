@@ -1951,6 +1951,25 @@ function parsePlaylistPanelEntry(item) {
     durationMs: durationMs,
   });
 }
+function findLyricsBrowseIdDeep(node, depth) {
+  if (depth > 26 || node === null || node === undefined) return '';
+  if (typeof node === 'string') {
+    return /^MPLYt[0-9A-Za-z_\-]{6,}$/.test(node) ? node : '';
+  }
+  if (typeof node !== 'object') return '';
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) {
+      const found = findLyricsBrowseIdDeep(node[i], depth + 1);
+      if (found) return found;
+    }
+    return '';
+  }
+  for (const k in node) {
+    const found = findLyricsBrowseIdDeep(node[k], depth + 1);
+    if (found) return found;
+  }
+  return '';
+}
 function extractLyricsBrowseId(res) {
   const wn = findFirstObject(res, ['watchNextTabbedResultsRenderer'], 14);
   const allTabs = asList(asMap(wn).tabs);
@@ -1978,7 +1997,7 @@ function extractLyricsBrowseId(res) {
       if (typeof found === 'string' && /^MPLYt/.test(found)) return found;
     }
   }
-  return fallback;
+  return fallback || findLyricsBrowseIdDeep(res, 0);
 }
 async function fetchWatchNext(videoId) {
   const vid = toStr(videoId).trim();
