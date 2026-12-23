@@ -3783,7 +3783,7 @@ async function dispatchInner(method, params) {
     case 'handshake':
       return {
         protocol: PROTOCOL_VERSION,
-        plugin: { id: 'ytmusic', name: 'YouTube Music', version: PLUGIN_VERSION },
+        plugin: { id: 'ytmusic', name: 'YouTube Music', version: PLUGIN_VERSION, description: 'YouTube Music 在线源' },
         version: PLUGIN_VERSION,
         capabilities: CAPABILITIES,
       };
