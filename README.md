@@ -56,7 +56,7 @@
 - 手动安装地址：<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js>
 - 也可以在播放器插件页「＋」里「从地址导入」或「从文件导入」该 `.js`「Android 走 SAF」。
 - 安装后落盘在宿主数据目录 `<数据根>/plugins/ytmusic/`「`plugin.js` | `manifest.json` | `state.json`」；Windows 与 Android 完全同构。
-- 当前已发布正式版 `2026.12.24`「tag `ytmusic-v2026.12.24`，Latest，资产 `ytmusic.js`」：<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js>；此前的测试版 `2026.12.24.1` 仍保留为 Pre-release「<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/tag/ytmusic-v2026.12.24.1>」，不占用 Latest 通道。
+- 当前已发布正式版 `2026.12.24`「tag `ytmusic-v2026.12.24`，Latest，资产 `ytmusic.js`，大小 `160000` 字节，SHA-256 `cf4949ffd2ba2ec7ded626a7dba325bd829c4db113bb66b93a41b983acb87edc`」：<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js>；验收测试版 `2026.12.24.2` 为 Pre-release「<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/tag/ytmusic-v2026.12.24.2>」，不占用 Latest 通道；更早的 `2026.12.24.1` 也保留为 Pre-release。
 
 ### Cookie 登录步骤（`ytmusic`）
 
@@ -86,7 +86,7 @@
 - 提交信息带 `[stable]` 标记时，允许把同版本号的测试版转为正式版发布。
 - 可选：在 `.github/release-notes/<version>.md` 补充版本说明，会自动附在发布记录末尾。
 
-当前发布状态：测试版 `2026.12.24.1`「Pre-release，tag `ytmusic-v2026.12.24.1`」保留用于验收留档；正式版 `2026.12.24`「tag `ytmusic-v2026.12.24`，Latest，普通 Release」已发布，`/releases/latest/download/ytmusic.js` 指向正式版资产，资产名固定为 `ytmusic.js`。
+当前发布状态：测试版 `2026.12.24.2`「Pre-release，tag `ytmusic-v2026.12.24.2`」与更早的 `2026.12.24.1` 保留用于验收留档；正式版 `2026.12.24`「tag `ytmusic-v2026.12.24`，Latest，普通 Release，资产 `ytmusic.js`，大小 `160000` 字节，SHA-256 `cf4949ffd2ba2ec7ded626a7dba325bd829c4db113bb66b93a41b983acb87edc`」已更新为包含 `auth.cookie.help` / `auth.cookie.export`、备用客户端取流回退与诊断、Cookie-only 登录说明的最新构建；`/releases/latest/download/ytmusic.js` 指向正式版资产，资产名固定为 `ytmusic.js`。
 
 ## 已知限制
 
