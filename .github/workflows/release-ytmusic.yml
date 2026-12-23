@@ -9,7 +9,6 @@ on:
 
 permissions:
   contents: write
-  actions: write
 
 jobs:
   bootstrap:
@@ -20,10 +19,8 @@ jobs:
         with:
           persist-credentials: true
 
-      - name: Fetch plugin files from uploaded sources and commit
+      - name: Fetch plugin source and README and commit
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
           log="bootstrap-status.txt"
@@ -32,6 +29,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           push_log() {
             echo "--- $1" >> "$log"
+            git reset >/dev/null 2>&1 || true
             git add -f "$log"
             git commit -m "debug: bootstrap status" >/dev/null 2>&1 || true
             git push origin HEAD:main >/dev/null 2>&1 || true
@@ -46,22 +44,19 @@ jobs:
               exit 1
             fi
           }
-          mkdir -p plugins/ytmusic .github/workflows
+          mkdir -p plugins/ytmusic
           fetch plugin.js "https://aka.doubaocdn.com/s/2fmKHzA9Rp" plugins/ytmusic/plugin.js || exit 1
           fetch README.md "https://aka.doubaocdn.com/s/nqN0YBa9dd" README.md || exit 1
-          fetch release-ytmusic.yml "https://aka.doubaocdn.com/s/pZjxvJ9Qza" .github/workflows/release-ytmusic.yml || exit 1
           sha256sum plugins/ytmusic/plugin.js >> "$log" 2>&1
           node --check plugins/ytmusic/plugin.js >> "$log" 2>&1
           if [ $? -ne 0 ]; then push_log "node --check failed"; exit 1; fi
           rm -f "$log"
-          git add -A
+          git add plugins/ytmusic/plugin.js README.md
           if git diff --cached --quiet; then echo "no changes"; exit 0; fi
-          git commit -m "feat(ytmusic): add YouTube Music plugin source, README and release workflow" >/dev/null
+          git commit -m "feat(ytmusic): add YouTube Music plugin source and README" >/dev/null
           if ! git push origin HEAD:main > /tmp/push.log 2>&1; then
             echo "git push failed" > "$log"
             cat /tmp/push.log >> "$log"
             push_log "push failed"
             exit 1
           fi
-          sleep 3
-          gh workflow run release-ytmusic.yml --ref main >> "$log" 2>&1 || true
