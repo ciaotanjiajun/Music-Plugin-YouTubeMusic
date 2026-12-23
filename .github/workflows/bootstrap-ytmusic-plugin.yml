@@ -1,0 +1,42 @@
+name: Bootstrap YouTube Music plugin
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/bootstrap-ytmusic-plugin.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch updated plugin and README from uploaded sources and commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p plugins/ytmusic
+          curl -fsSL "https://aka.doubaocdn.com/s/f2PRhJeDiJ" -o plugins/ytmusic/plugin.js
+          curl -fsSL "https://aka.doubaocdn.com/s/xrgtGAenUs" -o README.md
+          ls -l plugins/ytmusic/plugin.js README.md
+          sha256sum plugins/ytmusic/plugin.js
+          node --check plugins/ytmusic/plugin.js
+          grep -q '^ \* @version 2026.12.24$' plugins/ytmusic/plugin.js
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add plugins/ytmusic/plugin.js README.md
+          if git diff --cached --quiet; then echo "no changes"; else
+            git commit -m "fix(ytmusic): align readonly capabilities, cookie hints, lyrics and release 2026.12.24 [stable]"
+            git push origin HEAD:main
+          fi
+          sleep 5
+          gh workflow run release-ytmusic.yml --ref main
