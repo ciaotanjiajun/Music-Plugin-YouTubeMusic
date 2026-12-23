@@ -2048,6 +2048,14 @@ async function fetchPlayerResponse(videoId) {
       },
     },
   };
+  const altBody = {
+    videoId: vid,
+    playbackContext: {
+      contentPlaybackContext: {
+        html5Preference: 'HTML5_PREF_WANTS',
+      },
+    },
+  };
   let primary = null;
   let primaryErr = null;
   try {
@@ -2069,23 +2077,32 @@ async function fetchPlayerResponse(videoId) {
     throw yerr('该歌曲暂时无法播放（可能受版权、会员、地区限制或已下架）', 'unavailable');
   }
   const order = ['visionos', 'tv_samsung'];
+  const diag = [];
   for (let i = 0; i < order.length; i++) {
     const name = order[i];
     try {
       const profile = altPlayerProfile(name);
-      const alt = await ytAltPlayer(name, body);
+      const alt = await ytAltPlayer(name, altBody);
       if (playerResponseOk(alt)) {
         alt.__streamHeaders = streamHeaders(profile.ua, profile.origin);
         alt.__playerProfile = name;
         hostLog('player 备用客户端成功：' + name);
         return alt;
       }
-      hostLog('player 备用客户端不可用：' + name + ' status=' + playerStatusOf(alt));
+      const stText = playerStatusOf(alt);
+      const rsText = playerReasonOf(alt);
+      hostLog('player 备用客户端不可用：' + name + ' status=' + stText + ' reason=' + rsText);
+      diag.push(name + '=' + stText + (rsText ? ':' + rsText.slice(0, 80) : ''));
     } catch (e2) {
-      hostLog('player 备用客户端失败：' + name + '：' + shortMsg(e2));
+      const em = shortMsg(e2);
+      hostLog('player 备用客户端失败：' + name + '：' + em);
+      diag.push(name + '=ERR:' + em.slice(0, 80));
     }
   }
-  if (primaryErr) throw primaryErr;
+  if (primaryErr) {
+    if (diag.length) primaryErr.message = primaryErr.message + '（备用接口：' + diag.join('；') + '）';
+    throw primaryErr;
+  }
   throw yerr('该歌曲暂时无法播放（可能受版权、会员、地区限制或已下架）', 'unavailable');
 }
 async function fetchPlayerMeta(videoId) {
