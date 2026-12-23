@@ -4,19 +4,19 @@
  * @version 2026.12.24
  * @author ciaotanjiajun
  * @description YouTube Music 在线源
- * @capabilities search,track,stream,lyric,playlist,playlist.readonly,comment,comment.readonly,recommend,recommend.public,chart,artist,album,auth,auth.cookie
+ * @capabilities search,track,stream,lyric,playlist,playlist.readonly,comment,comment.readonly,recommend,chart,artist,album,auth,auth.cookie
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js
  */
 
 // 插件版本号单一来源：头部 @version 与 handshake 返回值均从这里读取。
 // 正式版 YYYY.MM.DD（普通 GitHub Release）；测试版 YYYY.MM.DD.N（Pre-release）。
-const PLUGIN_VERSION = '2026.12.24';
+const PLUGIN_VERSION = '2026.12.24.2';
 const PROTOCOL_VERSION = 1;
 const CAPABILITIES = [
   'search', 'track', 'stream', 'lyric',
   'playlist', 'playlist.readonly',
   'comment', 'comment.readonly',
-  'recommend', 'recommend.public', 'chart', 'artist', 'album',
+  'recommend', 'chart', 'artist', 'album',
   'auth', 'auth.cookie',
 ];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -753,10 +753,73 @@ function playerResponseOk(res) {
 function playerReasonOf(res) {
   return toStr(asMap(asMap(res).playabilityStatus).reason || '');
 }
-function isBotGateResponse(res) {
-  if (!res || playerResponseOk(res)) return false;
-  const reason = playerReasonOf(res).toLowerCase();
-  return /not a bot|unusual traffic|automated|机器人|异常流量|自动程序/.test(reason);
+function playerHasAudioStream(res) {
+  if (!res || typeof res !== 'object') return false;
+  const sd = asMap(res.streamingData);
+  if (fixUrl(sd.hlsManifestUrl || '')) return true;
+  const lists = [asList(sd.formats), asList(sd.adaptiveFormats)];
+  for (let li = 0; li < lists.length; li++) {
+    const list = lists[li];
+    for (let i = 0; i < list.length; i++) {
+      const f = asMap(list[i]);
+      if (!/^audio\//i.test(toStr(f.mimeType || ''))) continue;
+      if (asList(f.drmFamilies).length) continue;
+      if (extractFormatUrl(f)) return true;
+    }
+  }
+  return false;
+}
+function playerResponseUsable(res) {
+  // 只有 playabilityStatus=OK 不够：必须真的返回音频格式或 HLS 音频清单。
+  return playerResponseOk(res) && playerHasAudioStream(res);
+}
+function playerClientMeta(profileName) {
+  if (profileName === 'web_music') return { profile: 'web_music', clientName: 'WEB_REMIX' };
+  const p = altPlayerProfile(profileName);
+  return { profile: profileName, clientName: p ? p.client.clientName : 'UNKNOWN' };
+}
+function playerDiagnostic(res, profileName) {
+  const meta = playerClientMeta(profileName);
+  const sd = asMap(res && res.streamingData);
+  const status = playerStatusOf(res);
+  const reason = clean(playerReasonOf(res)).slice(0, 180);
+  const hls = fixUrl(sd.hlsManifestUrl || '');
+  const collected = collectAudioFormats(sd);
+  const audioCount = collected.formats.length;
+  const hasAudio = audioCount > 0 || !!hls;
+  let failReason = '';
+  if (!res || typeof res !== 'object') failReason = '接口未返回播放数据';
+  else if (status !== 'OK') failReason = reason || ('playabilityStatus=' + (status || 'UNKNOWN'));
+  else if (!hasAudio) failReason = collected.sawDrm ? '仅有 DRM 音频格式' : 'streamingData 无音频格式且无 hlsManifestUrl';
+  else if (reason) failReason = reason;
+  return {
+    client: meta.profile,
+    clientName: meta.clientName,
+    status: status || 'NONE',
+    reason: failReason,
+    audioCount: audioCount,
+    hasHls: !!hls,
+    hasAudio: hasAudio,
+    sawDrm: collected.sawDrm,
+  };
+}
+function formatPlayerDiagnostic(d) {
+  return 'client=' + d.client + '/' + d.clientName
+    + ' playabilityStatus=' + (d.status || 'NONE')
+    + ' audioFormats=' + (d.audioCount || 0)
+    + ' hls=' + (d.hasHls ? '1' : '0')
+    + ' hasAudio=' + (d.hasAudio ? '1' : '0')
+    + (d.reason ? ' reason=' + d.reason : '');
+}
+function formatPlayerDiagnostics(diags) {
+  const out = [];
+  for (let i = 0; i < diags.length; i++) {
+    const d = diags[i];
+    out.push((d.client || 'unknown') + ' ' + (d.status || 'ERR')
+      + ' audio=' + (d.audioCount || 0) + ' hls=' + (d.hasHls ? '1' : '0')
+      + (d.reason ? '（' + clean(d.reason).slice(0, 80) + '）' : ''));
+  }
+  return out.join('；');
 }
 
 // ---------------- JSON 路径与文本提取 ----------------
@@ -2091,7 +2154,12 @@ function ytDatestampOffset(daysOffset) {
   const d = new Date(Date.now() + (daysOffset || 0) * 24 * 60 * 60 * 1000);
   return String(d.getFullYear()) + pad2(d.getMonth() + 1) + pad2(d.getDate());
 }
-async function fetchPlayerResponse(videoId) {
+function isHardPlayerRestriction(err) {
+  const tag = err && err.ytTag;
+  return tag === 'premium' || tag === 'region' || tag === 'copyright'
+    || tag === 'private' || tag === 'drm' || tag === 'input' || tag === 'stale';
+}
+async function fetchPlayerResponseEx(videoId) {
   const vid = toStr(videoId).trim();
   if (!vid) throw yerr('缺少曲目 ID，无法获取播放地址', 'input');
   const st = ytDatestampOffset(-1);
@@ -2113,52 +2181,104 @@ async function fetchPlayerResponse(videoId) {
       },
     },
   };
+  const diagnostics = [];
   let primary = null;
   let primaryErr = null;
+  let metaResponse = null;
   try {
     primary = await ytApi('player', body);
     primary.__streamHeaders = streamHeaders(UA, ORIGIN);
     primary.__playerProfile = 'web_music';
-    if (playerResponseOk(primary)) return primary;
+    const pdiag = playerDiagnostic(primary, 'web_music');
+    diagnostics.push(pdiag);
+    hostLog('player 客户端诊断：' + formatPlayerDiagnostic(pdiag));
+    if (playerResponseUsable(primary)) {
+      primary.__clientDiagnostics = diagnostics;
+      return { response: primary, metaResponse: primary, diagnostics: diagnostics, error: null };
+    }
+    if (playerResponseOk(primary) && asMap(primary.videoDetails).videoId) metaResponse = primary;
     primaryErr = mapPlayabilityError(primary);
+    if (!primaryErr) {
+      const detail = pdiag.sawDrm ? '返回的音频格式受 DRM 保护' : 'playabilityStatus=OK 但 streamingData 无音频格式且无 hlsManifestUrl';
+      primaryErr = yerr('该歌曲未返回可播放的音频流（client=web_music/WEB_REMIX：' + detail + '）', 'no_stream');
+    }
   } catch (e) {
     primaryErr = e;
-    if (!e || (e.tag !== 'auth' && e.tag !== 'forbidden' && e.tag !== 'unavailable')) throw e;
-    hostLog('player 主接口失败：' + shortMsg(e));
+    diagnostics.push({
+      client: 'web_music', clientName: 'WEB_REMIX', status: 'ERROR',
+      reason: shortMsg(e), audioCount: 0, hasHls: false, hasAudio: false,
+    });
+    hostLog('player 主客户端失败：client=web_music/WEB_REMIX error=' + shortMsg(e));
+    if (e && (e.authInvalid || isHardPlayerRestriction(e))) {
+      return { response: null, metaResponse: null, diagnostics: diagnostics, error: e };
+    }
   }
-  // 仅在 YouTube 要求人机验证/登录验证（非常用网络出口常见）时尝试备用公开客户端；
-  // 会员、地区、版权、年龄、DRM 等明确限制直接返回可读错误，不做任何绕过。
-  const botGate = isBotGateResponse(primary);
-  if (!botGate) {
-    if (primaryErr) throw primaryErr;
-    throw yerr('该歌曲暂时无法播放（可能受版权、会员、地区限制或已下架）', 'unavailable');
-  }
+  // 即使主接口返回 playabilityStatus=OK，只要没有音频格式和 HLS 清单，也继续尝试
+  // android_music / visionos / tv_samsung；仅在明确的会员、地区、版权、私享、DRM 限制时提前返回可读错误。
+  let bestAltErr = null;
   const order = ['android_music', 'visionos', 'tv_samsung'];
   for (let i = 0; i < order.length; i++) {
     const name = order[i];
+    const profile = altPlayerProfile(name);
     try {
-      const profile = altPlayerProfile(name);
       const alt = await ytAltPlayer(name, altBody);
-      if (playerResponseOk(alt)) {
-        alt.__streamHeaders = streamHeaders(profile.ua, profile.origin);
-        alt.__playerProfile = name;
-        hostLog('player 备用客户端成功：' + name);
-        return alt;
+      alt.__streamHeaders = streamHeaders(profile.ua, profile.origin);
+      alt.__playerProfile = name;
+      const diag = playerDiagnostic(alt, name);
+      diagnostics.push(diag);
+      hostLog('player 客户端诊断：' + formatPlayerDiagnostic(diag));
+      if (playerResponseUsable(alt)) {
+        alt.__clientDiagnostics = diagnostics;
+        hostLog('player 备用客户端成功：' + formatPlayerDiagnostic(diag));
+        return { response: alt, metaResponse: alt, diagnostics: diagnostics, error: null };
       }
-      const stText = playerStatusOf(alt);
-      const rsText = playerReasonOf(alt);
-      hostLog('player 备用客户端不可用：' + name + ' status=' + stText + ' reason=' + rsText);
+      if (!metaResponse && playerResponseOk(alt) && asMap(alt.videoDetails).videoId) metaResponse = alt;
+      const altErr = mapPlayabilityError(alt) || yerr(
+        '该歌曲未返回可播放的音频流（client=' + name + '/' + profile.client.clientName + '：'
+        + (diag.sawDrm ? '返回的音频格式受 DRM 保护' : 'playabilityStatus=OK 但无音频格式且无 hlsManifestUrl') + '）',
+        'no_stream'
+      );
+      hostLog('player 备用客户端无可用音频：' + formatPlayerDiagnostic(diag) + ' fail=' + shortMsg(altErr));
+      if (isHardPlayerRestriction(altErr)) {
+        return { response: null, metaResponse: metaResponse, diagnostics: diagnostics, error: altErr };
+      }
+      if (!bestAltErr || (bestAltErr.ytTag === 'no_stream' && altErr.ytTag !== 'no_stream')) bestAltErr = altErr;
     } catch (e2) {
-      hostLog('player 备用客户端失败：' + name + '：' + shortMsg(e2));
+      const cdiag = {
+        client: name, clientName: profile.client.clientName, status: 'ERROR',
+        reason: shortMsg(e2), audioCount: 0, hasHls: false, hasAudio: false,
+      };
+      diagnostics.push(cdiag);
+      hostLog('player 备用客户端失败：' + formatPlayerDiagnostic(cdiag) + ' error=' + shortMsg(e2));
+      if (!bestAltErr) bestAltErr = e2;
     }
   }
-  if (primaryErr) throw primaryErr;
-  throw yerr('该歌曲暂时无法播放（可能受版权、会员、地区限制或已下架）', 'unavailable');
+  let finalBase = primaryErr;
+  const pTag = primaryErr && primaryErr.ytTag;
+  if (!finalBase || pTag === 'no_stream') {
+    if (bestAltErr && isHardPlayerRestriction(bestAltErr)) finalBase = bestAltErr;
+    else if (bestAltErr && bestAltErr.ytTag && bestAltErr.ytTag !== 'no_stream') finalBase = bestAltErr;
+    else if (bestAltErr) finalBase = bestAltErr;
+  }
+  if (!finalBase) finalBase = yerr('该歌曲暂时无法播放（可能受版权、会员、地区限制或已下架）', 'unavailable');
+  let msg = msgOf(finalBase);
+  if (diagnostics.length && msg.indexOf('客户端诊断：') < 0) {
+    msg += '（客户端诊断：' + formatPlayerDiagnostics(diagnostics) + '）';
+  }
+  const outErr = yerr(msg, finalBase.ytTag || 'unavailable');
+  if (finalBase.authInvalid) outErr.authInvalid = true;
+  outErr.clientDiagnostics = diagnostics;
+  return { response: null, metaResponse: metaResponse, diagnostics: diagnostics, error: outErr };
+}
+async function fetchPlayerResponse(videoId) {
+  const out = await fetchPlayerResponseEx(videoId);
+  if (out.response) return out.response;
+  throw out.error || yerr('该歌曲暂时无法播放（可能受版权、会员、地区限制或已下架）', 'unavailable');
 }
 async function fetchPlayerMeta(videoId) {
-  const res = await fetchPlayerResponse(videoId);
-  const playErr = mapPlayabilityError(res);
-  if (playErr) throw playErr;
+  const out = await fetchPlayerResponseEx(videoId);
+  const res = out.response || out.metaResponse;
+  if (!res) throw out.error || yerr('未获取到歌曲详情', 'unavailable');
   const vd = asMap(res.videoDetails);
   if (!vd.videoId) throw yerr('未获取到歌曲详情，该歌曲可能不可用', 'unavailable');
   const author = stripTopicSuffix(vd.author || '');
@@ -2233,11 +2353,59 @@ function parseMimeCodecs(mime) {
   const m = toStr(mime).match(/codecs="([^"]+)"/i);
   return m ? m[1] : '';
 }
+function parseCipherParams(raw) {
+  const out = {};
+  const parts = toStr(raw).split('&');
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const k = safeDecode(part.slice(0, eq));
+    const v = safeDecode(part.slice(eq + 1));
+    if (k) out[k] = v;
+  }
+  return out;
+}
+function queryParamValue(url, key) {
+  const safeKey = String(key).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = toStr(url).match(new RegExp('[?&]' + safeKey + '=([^&#]*)'));
+  if (!m) return '';
+  return safeDecode(m[1]);
+}
+function setQueryParamValue(url, key, value) {
+  const safeKey = String(key).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp('([?&]' + safeKey + '=)[^&#]*');
+  const s = toStr(url);
+  const enc = encodeURIComponent(toStr(value));
+  if (re.test(s)) return s.replace(re, '$1' + enc);
+  return s + (s.indexOf('?') >= 0 ? '&' : '?') + encodeURIComponent(key) + '=' + enc;
+}
+function extractCipherUrl(f) {
+  const raw = toStr(f.signatureCipher || f.cipher || '').trim();
+  if (!raw) return '';
+  if (/^https?:\/\//i.test(raw)) return fixUrl(raw);
+  const map = parseCipherParams(raw);
+  let url = fixUrl(map.url || '');
+  if (!url) return '';
+  const sig = map.s || map.signature || '';
+  const sp = map.sp || 'signature';
+  if (sig) {
+    url = setQueryParamValue(url, sp, sig);
+  }
+  return url;
+}
+function extractFormatUrl(f) {
+  const direct = fixUrl(f && f.url ? f.url : '');
+  if (direct) return direct;
+  return extractCipherUrl(f || {});
+}
 function collectAudioFormats(streamingData) {
   const sd = asMap(streamingData);
   const out = [];
   const seen = {};
   let sawDrm = false;
+  let nCount = 0;
+  let cipherCount = 0;
   const lists = [asList(sd.formats), asList(sd.adaptiveFormats)];
   for (let li = 0; li < lists.length; li++) {
     const list = lists[li];
@@ -2247,10 +2415,20 @@ function collectAudioFormats(streamingData) {
       if (!/^audio\//i.test(mime)) continue;
       const drm = asList(f.drmFamilies);
       if (drm.length) { sawDrm = true; continue; }
-      const url = fixUrl(f.url || '');
+      const directUrl = fixUrl(f.url || '');
+      let url = directUrl;
+      let fromCipher = false;
+      if (!url) {
+        url = extractCipherUrl(f);
+        fromCipher = !!url;
+        if (url) cipherCount++;
+      }
       if (!url) continue;
-      if (seen[url]) continue;
-      seen[url] = true;
+      const nVal = queryParamValue(url, 'n');
+      if (nVal) nCount++;
+      const dedupKey = url;
+      if (seen[dedupKey]) continue;
+      seen[dedupKey] = true;
       const bitrate = toInt(f.bitrate, toInt(f.averageBitrate, 0));
       out.push({
         url: url,
@@ -2261,10 +2439,15 @@ function collectAudioFormats(streamingData) {
         isAac: /^audio\/mp4/i.test(mime),
         container: /^audio\/mp4/i.test(mime) ? 'mp4'
           : (/^audio\/webm/i.test(mime) ? 'webm' : 'other'),
+        itag: toInt(f.itag, 0),
+        hasN: !!nVal,
+        nParam: nVal,
+        nSolved: false,
+        fromCipher: fromCipher,
       });
     }
   }
-  return { formats: out, sawDrm: sawDrm };
+  return { formats: out, sawDrm: sawDrm, nCount: nCount, cipherCount: cipherCount };
 }
 function rankAudioFormats(formats, br) {
   const target = br >= 999000 ? 1000000 : Math.max(16000, toInt(br, 128000));
@@ -2288,6 +2471,177 @@ function rankAudioFormats(formats, br) {
   higher.sort(function (a, b) { return score(a) - score(b); });
   return eligible.concat(higher);
 }
+function hostOfUrl(url) {
+  const m = toStr(url).match(/^https?:\/\/([^\/]+)/i);
+  return m ? m[1] : '';
+}
+function sliceBalancedFunction(js, fnStart) {
+  const brace = toStr(js).indexOf('{', fnStart);
+  if (brace < 0) return '';
+  const s = toStr(js);
+  let depth = 0;
+  let inStr = '';
+  let i = brace;
+  for (; i < s.length; i++) {
+    const c = s.charAt(i);
+    if (inStr) {
+      if (c === '\\') { i++; continue; }
+      if (c === inStr) inStr = '';
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { inStr = c; continue; }
+    if (c === '{') depth++;
+    else if (c === '}') {
+      depth--;
+      if (depth === 0) { i++; break; }
+    }
+  }
+  return i > brace ? s.slice(fnStart, i) : '';
+}
+function extractNsigFunctionInfo(js) {
+  const s = toStr(js);
+  let fnRef = '';
+  let idxStr = '';
+  const patterns = [
+    /\.get\("n"\)\)&&\(b=([a-zA-Z0-9_$]+)(?:\[(\d+)\])?\([a-zA-Z_$][a-zA-Z0-9_$]*\)/,
+    /"nn"\[\+[a-zA-Z0-9_$]+\][\s\S]{0,160}?&&\(c=([a-zA-Z0-9_$]+)(?:\[(\d+)\])?\([a-zA-Z_$]/,
+    /\b[a-zA-Z0-9_$]+=([a-zA-Z0-9_$]+)(?:\[(\d+)\])?\([a-zA-Z_$][a-zA-Z0-9_$]*\)[^;]{0,160}\.set\((?:"n"|[a-zA-Z0-9_$]+),[a-zA-Z0-9_$]+\)/,
+  ];
+  for (let i = 0; i < patterns.length; i++) {
+    const m = s.match(patterns[i]);
+    if (m && m[1]) {
+      fnRef = m[1];
+      idxStr = m[2] || '';
+      break;
+    }
+  }
+  if (!fnRef) return null;
+  let fnName = fnRef;
+  if (idxStr) {
+    const arrM = s.match(new RegExp('var\\s+' + fnRef.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*=\\s*(\\[[\\s\\S]{0,6000}?\\])\\s*[,;]'));
+    if (!arrM) return null;
+    const strM = arrM[1].match(/"([^"]*)"|'([^']*)'/g) || [];
+    const idx = parseInt(idxStr, 10);
+    if (!strM[idx]) return null;
+    fnName = strM[idx].slice(1, -1);
+  }
+  if (!/^[a-zA-Z0-9_$]+$/.test(fnName)) return null;
+  let p = s.indexOf('function ' + fnName + '(');
+  if (p < 0) {
+    const assign = s.indexOf(fnName + '=function');
+    if (assign >= 0) p = s.indexOf('function', assign);
+  }
+  if (p < 0) return null;
+  const code = sliceBalancedFunction(s, p);
+  if (!code) return null;
+  const pm = code.match(/^function\s*[a-zA-Z0-9_$]*\s*\(\s*([a-zA-Z0-9_$]+)/);
+  if (!pm) return null;
+  return { name: fnName, code: code, param: pm[1] };
+}
+function buildLegacyNsigSolver(info) {
+  const code = toStr(info && info.code);
+  if (!code || code.length > 30000) return null;
+  if (!/^function\s*[a-zA-Z0-9_$]*\s*\([^)]*\)\s*\{[\s\S]*\}$/.test(code)) return null;
+  // 只允许纯计算函数：拒绝循环和宿主/全局对象访问，避免执行不受控的远程代码。
+  if (/\b(while|for|do|eval|Function|globalThis|musicHost|require|import|fetch|XMLHttpRequest|window|document|process|self|top|parent|constructor)\b/.test(code)) return null;
+  if (typeof Function !== 'function') return null;
+  try {
+    const fn = Function('return (' + code + ');')();
+    if (typeof fn !== 'function') return null;
+    return function (input) {
+      try {
+        const out = fn(String(input));
+        if (typeof out !== 'string' || !out || out.length > 512) return '';
+        if (out.indexOf('enhanced_except_') >= 0) return '';
+        return out;
+      } catch (_) {
+        return '';
+      }
+    };
+  } catch (_) {
+    return null;
+  }
+}
+let nsigCache = { fn: null, ts: 0 };
+let nsigFail = { ts: 0 };
+async function getNsigTransformer(videoId, profileName) {
+  const now = Date.now();
+  if (nsigCache.fn && now - nsigCache.ts < 30 * 60 * 1000) return nsigCache.fn;
+  if (nsigFail.ts && now - nsigFail.ts < 10 * 60 * 1000) return null;
+  try {
+    const watchUrl = 'https://www.youtube.com/watch?v=' + encodeURIComponent(videoId);
+    const headers = {
+      'User-Agent': profileName === 'visionos' ? VISIONOS_UA : (profileName === 'tv_samsung' ? TV_SAMSUNG_UA : UA),
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    };
+    if (state.cookie) headers['Cookie'] = cookieString();
+    else headers['Cookie'] = 'SOCS=CAI';
+    const page = await httpRaw({ url: watchUrl, method: 'GET', headers: headers });
+    const pst = toInt(page.status, 0);
+    const html = toStr(page.body);
+    if (pst < 200 || pst >= 400 || !html) {
+      throw yerr('播放器页面请求失败（HTTP ' + pst + '）', 'n_sig');
+    }
+    let jsUrl = matchFirst(html, /"jsUrl"\s*:\s*"([^"]+)"/) || matchFirst(html, /(\/s\/player\/[^"']+\/base\.js)/);
+    if (!jsUrl) throw yerr('播放器页面未找到 base.js 地址', 'n_sig');
+    jsUrl = jsUrl.replace(/\\u0026/g, '&').replace(/\\\//g, '/');
+    if (jsUrl.indexOf('//') === 0) jsUrl = 'https:' + jsUrl;
+    else if (jsUrl.charAt(0) === '/') jsUrl = 'https://www.youtube.com' + jsUrl;
+    const candidates = [];
+    const baseM = jsUrl.match(/^(https?:\/\/[^\/]+\/s\/player\/[^\/]+\/)/);
+    if (baseM) candidates.push(baseM[1] + 'player_ias.vflset/en_US/base.js');
+    candidates.push(jsUrl);
+    let extracted = null;
+    let jsError = '';
+    for (let ci = 0; ci < candidates.length; ci++) {
+      try {
+        const jsRes = await httpRaw({
+          url: candidates[ci],
+          method: 'GET',
+          headers: { 'User-Agent': headers['User-Agent'], 'Accept': '*/*', 'Accept-Language': 'en-US,en;q=0.9' },
+        });
+        const jst = toInt(jsRes.status, 0);
+        const jsBody = toStr(jsRes.body);
+        if (jst < 200 || jst >= 300 || !jsBody) { jsError = 'HTTP ' + jst; continue; }
+        if (jsBody.length > 12 * 1024 * 1024) { jsError = '脚本过大'; continue; }
+        extracted = extractNsigFunctionInfo(jsBody);
+        if (extracted) break;
+        jsError = '未匹配到 n 转换函数';
+      } catch (e) {
+        jsError = shortMsg(e);
+      }
+    }
+    if (!extracted) throw yerr(jsError || '未匹配到 n 转换函数', 'n_sig');
+    const solver = buildLegacyNsigSolver(extracted);
+    if (!solver) throw yerr('n 转换函数结构不支持安全求值', 'n_sig');
+    nsigCache = { fn: solver, ts: Date.now() };
+    hostLog('stream.resolve n 参数转换器已加载：function=' + extracted.name);
+    return solver;
+  } catch (e) {
+    nsigFail = { ts: Date.now() };
+    hostLog('stream.resolve n 参数未转换，保留原始 n 并继续直链探测 / HLS 回退：' + shortMsg(e));
+    return null;
+  }
+}
+async function applyNsigToFormats(formats, videoId, profileName) {
+  if (!formats || !formats.length) return 0;
+  const solver = await getNsigTransformer(videoId, profileName);
+  if (!solver) return 0;
+  let solved = 0;
+  for (let i = 0; i < formats.length; i++) {
+    const f = formats[i];
+    if (!f.hasN || !f.nParam || f.nSolved) continue;
+    let nv = '';
+    try { nv = solver(f.nParam); } catch (_) { nv = ''; }
+    if (!nv || nv === f.nParam) continue;
+    f.url = setQueryParamValue(f.url, 'n', nv);
+    f.nSolved = true;
+    solved++;
+  }
+  hostLog('stream.resolve n 参数转换：检测=' + formats.filter(function (x) { return x.hasN; }).length + '，成功=' + solved);
+  return solved;
+}
 async function probeDirectUrl(url, customHeaders) {
   try {
     const headers = Object.assign({}, customHeaders || streamHeaders());
@@ -2298,9 +2652,38 @@ async function probeDirectUrl(url, customHeaders) {
       headers: headers,
     });
     const st = toInt(res.status, 0);
-    return st === 200 || st === 206;
-  } catch (_) {
-    return false;
+    if (st === 200 || st === 206) return { ok: true, status: st, reason: '' };
+    let reason = 'HTTP ' + st;
+    if (st === 403) reason = 'HTTP 403 禁止访问（音频直链可能已失效、需要登录或地区受限）';
+    else if (st === 404) reason = 'HTTP 404 音频地址不存在';
+    else if (st === 410) reason = 'HTTP 410 音频地址已过期';
+    else if (st === 429) reason = 'HTTP 429 请求过于频繁';
+    else if (st >= 500) reason = 'HTTP ' + st + ' 音频服务端暂时不可用';
+    else if (st >= 300 && st < 400) reason = 'HTTP ' + st + ' 重定向未到达可播放地址';
+    return { ok: false, status: st, reason: reason };
+  } catch (e) {
+    const reason = isAbortLike(e) ? '连接超时' : ('网络请求失败：' + shortMsg(e));
+    return { ok: false, status: 0, reason: reason };
+  }
+}
+async function fetchHlsPlaylist(url, headers) {
+  try {
+    const res = await httpRaw({ url: url, method: 'GET', headers: headers });
+    const st = toInt(res.status, 0);
+    const body = toStr(res.body);
+    if (st >= 200 && st < 300 && body.indexOf('#EXTM3U') >= 0) {
+      return { ok: true, status: st, body: body, reason: '' };
+    }
+    let reason = 'HTTP ' + st;
+    if (st === 403) reason = 'HTTP 403 禁止访问';
+    else if (st === 404) reason = 'HTTP 404 不存在';
+    else if (st === 410) reason = 'HTTP 410 已过期';
+    else if (st === 429) reason = 'HTTP 429 请求过于频繁';
+    else if (st >= 500) reason = 'HTTP ' + st + ' 服务端暂时不可用';
+    else if (st >= 200 && st < 300) reason = 'HTTP ' + st + ' 返回的不是有效 m3u8 清单';
+    return { ok: false, status: st, body: '', reason: reason };
+  } catch (e) {
+    return { ok: false, status: 0, body: '', reason: isAbortLike(e) ? '连接超时' : ('网络请求失败：' + shortMsg(e)) };
   }
 }
 function resolveHlsUrl(baseUrl, ref) {
@@ -2366,62 +2749,85 @@ async function resolveStreamForId(id, br) {
   const playErr = mapPlayabilityError(res);
   if (playErr) throw playErr;
   const sh = (res && res.__streamHeaders) ? res.__streamHeaders : streamHeaders();
+  const profileName = (res && res.__playerProfile) ? res.__playerProfile : 'web_music';
   const sd = asMap(res.streamingData);
   const collected = collectAudioFormats(sd);
-  const formats = rankAudioFormats(collected.formats, br);
-  let lastProbeFailed = false;
-  const limit = Math.min(formats.length, 8);
-  for (let i = 0; i < limit; i++) {
-    const ok = await probeDirectUrl(formats[i].url, sh);
-    if (ok) {
-      return { url: formats[i].url, headers: sh };
-    }
-    lastProbeFailed = true;
+  let formats = rankAudioFormats(collected.formats, br);
+  const probeErrors = [];
+  if (collected.nCount) {
+    hostLog('stream.resolve 检测到 n 节流参数：count=' + collected.nCount
+      + '，cipher 解析=' + collected.cipherCount + '，player=' + profileName);
   }
-  // 直链不可用（例如需要 GVS PO Token）时回退 HLS 音频流。
-  const hlsUrl = fixUrl(sd.hlsManifestUrl || '');
-  if (hlsUrl) {
-    try {
-      const hres = await httpRaw({
-        url: hlsUrl,
-        method: 'GET',
-        headers: sh,
-      });
-      const hs = toInt(hres.status, 0);
-      const body = toStr(hres.body);
-      if (hs >= 200 && hs < 300 && body.indexOf('#EXTM3U') >= 0) {
-        let finalUrl = pickHlsAudioUrl(body, hlsUrl) || hlsUrl;
-        if (finalUrl !== hlsUrl) {
-          try {
-            const ares = await httpRaw({
-              url: finalUrl,
-              method: 'GET',
-              headers: sh,
-            });
-            const ast = toInt(ares.status, 0);
-            if (!(ast >= 200 && ast < 300 && toStr(ares.body).indexOf('#EXTM3U') >= 0)) {
-              finalUrl = hlsUrl;
-            }
-          } catch (_) {
-            finalUrl = hlsUrl;
-          }
-        }
-        return { url: finalUrl, headers: sh };
+  async function tryDirect(list, phase) {
+    const limit = Math.min(list.length, 8);
+    for (let i = 0; i < limit; i++) {
+      const f = list[i];
+      const pr = await probeDirectUrl(f.url, sh);
+      const host = hostOfUrl(f.url);
+      if (pr.ok) {
+        hostLog('stream.resolve 直链探测成功：phase=' + phase + ' itag=' + (f.itag || 0)
+          + ' host=' + host + ' http=' + pr.status + (f.hasN ? (' n=' + (f.nSolved ? 'solved' : 'raw')) : ''));
+        return { ok: true, url: f.url, status: pr.status };
       }
-    } catch (e) {
-      hostLog('stream.resolve HLS 回退失败 id=' + id + '：' + shortMsg(e));
+      const desc = 'itag=' + (f.itag || 0) + ' host=' + host + ' ' + pr.reason;
+      probeErrors.push(desc);
+      hostLog('stream.resolve 直链探测失败：phase=' + phase + ' ' + desc
+        + ' http=' + pr.status + ' itag=' + (f.itag || 0) + ' reason=' + pr.reason);
     }
+    return { ok: false, status: 0, reason: '' };
+  }
+  let direct = await tryDirect(formats, 'raw');
+  if (!direct.ok && collected.nCount > 0) {
+    const solved = await applyNsigToFormats(formats, rawId, profileName);
+    if (solved > 0) {
+      formats = rankAudioFormats(formats, br);
+      direct = await tryDirect(formats, 'nsig');
+    }
+  }
+  if (direct.ok) return { url: direct.url, headers: sh };
+  // 直链不可用（例如需要 GVS PO Token 或直链被限制）时回退 HLS 音频流。
+  const hlsUrl = fixUrl(sd.hlsManifestUrl || '');
+  let hlsErr = '';
+  if (hlsUrl) {
+    const hlsHost = hostOfUrl(hlsUrl);
+    const master = await fetchHlsPlaylist(hlsUrl, sh);
+    if (master.ok) {
+      let finalUrl = pickHlsAudioUrl(master.body, hlsUrl) || hlsUrl;
+      if (finalUrl !== hlsUrl) {
+        const audio = await fetchHlsPlaylist(finalUrl, sh);
+        if (audio.ok) {
+          hostLog('stream.resolve HLS 音频清单成功：host=' + hlsHost + ' http=' + master.status);
+        } else {
+          hostLog('stream.resolve HLS 音频子清单失败：host=' + hostOfUrl(finalUrl) + ' http=' + audio.status + ' reason=' + audio.reason + '，回退主清单');
+          finalUrl = hlsUrl;
+        }
+      } else {
+        hostLog('stream.resolve HLS 主清单成功：host=' + hlsHost + ' http=' + master.status);
+      }
+      return { url: finalUrl, headers: sh };
+    }
+    hlsErr = master.reason + '（host=' + hlsHost + '）';
+    hostLog('stream.resolve HLS 清单获取失败：host=' + hlsHost + ' http=' + master.status + ' reason=' + master.reason);
   }
   if (collected.sawDrm && !formats.length) {
     throw yerr('该歌曲受 DRM 保护，无法获取可播放的音频流', 'drm');
   }
   if (!formats.length && !hlsUrl) {
-    throw yerr('该歌曲暂无可用的音频流（可能受版权、会员或地区限制，或需要登录账号）', 'no_stream');
+    const diags = res && res.__clientDiagnostics ? formatPlayerDiagnostics(res.__clientDiagnostics) : '';
+    throw yerr('该歌曲未返回可播放的音频流：streamingData 无音频格式且无 hlsManifestUrl'
+      + (diags ? '（客户端诊断：' + diags + '）' : ''), 'no_stream');
   }
-  if (lastProbeFailed && formats.length) {
-    throw yerr('无法获取可播放的音频地址：音频直链校验失败（可能需要登录或已失效），且未找到可用 HLS 音频流', 'no_stream');
+  if (formats.length) {
+    const detail = probeErrors.slice(0, 3).join('；');
+    throw yerr('无法获取可播放的音频地址：音频直链校验失败（' + (detail || '无可用直链')
+      + '）' + (hlsUrl
+        ? ('，且 HLS 音频清单获取失败：' + (hlsErr || '未知原因'))
+        : '，且未返回 HLS 音频清单'), 'no_stream');
   }
-  throw yerr('未能解析到可播放的音频流，请稍后重试', 'no_stream');
+  if (hlsUrl && hlsErr) {
+    throw yerr('无法获取可播放的音频地址：HLS 音频清单获取失败（' + hlsErr + '）', 'no_stream');
+  }
+  throw yerr('未能解析到可播放的音频流（streamingData 无音频格式且无可用 HLS 清单），请稍后重试', 'no_stream');
 }
 
 // ---------------- 歌词 ----------------
@@ -3758,7 +4164,22 @@ async function authLoginCookie(raw) {
   return { ok: true, account: acc };
 }
 function authQrUnsupported(method) {
-  return yerr('YouTube Music 不支持扫码登录（' + method + ' 未启用）。Google OAuth 设备码登录需要应用 client_id/client_secret，且无法替代 YouTube Music 的 Cookie 会话；本插件不内置密钥，因此仅支持 Cookie 登录。' + cookieHelpText(), 'unsupported');
+  return yerr('YouTube Music 不支持扫码登录（' + method + ' 未启用）。Google OAuth 设备码登录需要应用 client_id/client_secret，且无法替代 YouTube Music 的 Cookie 会话；本插件不内置密钥，因此仅支持 Cookie 登录，请打开登录页的 Cookie 页签。' + cookieHelpText(), 'unsupported');
+}
+function authCookieHelp() {
+  return {
+    mode: 'single',
+    fields: ['__Secure-3PAPISID'],
+    summary: '填写 __Secure-3PAPISID 值即可 | 也可以粘贴整串 Cookie',
+    steps: '登录 music.youtube.com → F12 → 应用 / Application → Cookies → https://music.youtube.com → 复制 / Copy __Secure-3PAPISID 的值',
+    placeholder: '__Secure-3PAPISID 值 | 整串 Cookie',
+  };
+}
+function authCookieExport() {
+  if (!state.cookie || !hasCookieCredential()) {
+    throw yerr('当前未登录，无法导出 Cookie', 'auth');
+  }
+  return { cookie: state.cookie };
 }
 function authLogout() {
   state.cookie = '';
@@ -3887,6 +4308,10 @@ async function dispatchInner(method, params) {
       return await authAccount();
     case 'auth.login.cookie':
       return await authLoginCookie(s('cookie', s('raw', s('value'))));
+    case 'auth.cookie.help':
+      return authCookieHelp();
+    case 'auth.cookie.export':
+      return authCookieExport();
     case 'auth.logout':
       return authLogout();
     case 'auth.qr.create':
@@ -3894,9 +4319,11 @@ async function dispatchInner(method, params) {
     case 'auth.qr.poll':
       throw authQrUnsupported('auth.qr.poll');
     case 'auth.login.phone':
+    case 'auth.login.password':
+    case 'auth.password.login':
     case 'auth.sms.send':
     case 'auth.login.sms':
-      throw yerr('YouTube Music 不支持手机号或短信验证码登录，请使用 Cookie 登录。' + cookieHelpText(), 'unsupported');
+      throw yerr('YouTube Music 不支持扫码、手机号、密码或短信验证码登录，登录只保留 Cookie 方式，请使用 Cookie 登录。' + cookieHelpText(), 'unsupported');
   }
   const e = new Error('method not found: ' + m);
   e.code = -32601;
