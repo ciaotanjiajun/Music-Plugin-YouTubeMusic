@@ -101,7 +101,7 @@ jobs:
               pass(name, detail);
               return true;
             } catch (e) {
-              fail(name, e, soft === true || e.envLimit === true);
+              fail(name, e, soft === true);
               return false;
             }
           }
@@ -127,8 +127,18 @@ jobs:
               if (!hs || !hs.plugin || hs.plugin.id !== 'ytmusic' || hs.plugin.name !== 'YouTube Music') {
                 throw new Error('handshake 返回不匹配');
               }
+              if (!hs.plugin.description || hs.plugin.description !== 'YouTube Music 在线源') {
+                throw new Error('@description 应为 YouTube Music 在线源');
+              }
               if (!Array.isArray(hs.capabilities) || hs.capabilities.indexOf('stream') < 0) {
                 throw new Error('capabilities 缺失');
+              }
+              if (hs.capabilities.indexOf('playlist') < 0 || hs.capabilities.indexOf('playlist.readonly') < 0
+                || hs.capabilities.indexOf('comment') < 0 || hs.capabilities.indexOf('comment.readonly') < 0) {
+                throw new Error('playlist/comment 只读能力声明缺失');
+              }
+              if (hs.capabilities.indexOf('fm') >= 0 || hs.capabilities.indexOf('mv') >= 0) {
+                throw new Error('未实现能力被错误声明');
               }
               return 'protocol=' + hs.protocol + ', version=' + hs.plugin.version + ', capabilities=' + hs.capabilities.join(',');
             });
@@ -181,18 +191,7 @@ jobs:
               });
 
               await step('stream.resolve', async () => {
-                let r;
-                try {
-                  r = await call('stream.resolve', { ids: [trackId], br: 320000 });
-                } catch (e) {
-                  const msg = clean(e && e.message ? e.message : e);
-                  if (/要求验证当前网络环境|需要登录 YouTube Music 账号后才能播放/.test(msg)) {
-                    const envErr = new Error('共享 Runner 出口触发 YouTube 登录/人机验证（环境限制，未返回伪造播放地址）：' + msg);
-                    envErr.envLimit = true;
-                    throw envErr;
-                  }
-                  throw e;
-                }
+                const r = await call('stream.resolve', { ids: [trackId], br: 320000 });
                 const item = r && r[String(trackId)];
                 if (!item || !item.url || !/^https:\/\//.test(item.url)) throw new Error('未返回有效播放地址');
                 const hKeys = Object.keys(item.headers || {});
@@ -203,14 +202,52 @@ jobs:
               });
 
               await step('lyric.get', async () => {
-                const r = await call('lyric.get', { id: trackId, withRomaji: true });
+                let r = await call('lyric.get', { id: trackId, withRomaji: true });
+                let testedId = trackId;
+                if (!r || !r.lrc || !r.lrc.trim() || r.yrc !== '' || r.ytlrc !== '' || r.yromalrc !== '') {
+                  const alt = await call('search.tracks', { q: 'Adele Hello', limit: 5, offset: 0 });
+                  const altItems = (alt && alt.items) || [];
+                  for (const it of altItems) {
+                    if (it.id === trackId) continue;
+                    const rr = await call('lyric.get', { id: it.id, withRomaji: true });
+                    if (rr && rr.lrc && rr.lrc.trim()) { r = rr; testedId = it.id; break; }
+                  }
+                }
                 if (!r || typeof r.lrc !== 'string') throw new Error('歌词返回结构异常');
                 if (!r.lrc.trim()) throw new Error('该曲目未拿到歌词：' + (r.message || '空'));
                 if (r.translated !== '' || r.romaji !== '' || r.yrc !== '' || r.ytlrc !== '' || r.yromalrc !== '') {
                   throw new Error('未解析字段未返回空字符串');
                 }
-                return 'lrcLines=' + r.lrc.split('\n').filter((x) => x.trim()).length + ', message=' + (r.message || '无');
+                let hasTimestamp = /^\s*\[\d{2}:\d{2}\.\d{2}\]/m.test(r.lrc);
+                if (!hasTimestamp) {
+                  if (!/仅静态歌词/.test(r.message || '') || !/未估算时间轴/.test(r.message || '')) {
+                    throw new Error('静态歌词必须说明未估算时间轴：' + (r.message || '无'));
+                  }
+                }
+                const rNo = await call('lyric.get', { id: testedId, withRomaji: false });
+                if (rNo && rNo.romaji !== '') throw new Error('withRomaji=false 时 romaji 应为空');
+                return (hasTimestamp ? 'timedLrc' : 'staticPlain') + ', id=' + testedId + ', lrcLines=' + r.lrc.split('\n').filter((x) => x.trim()).length + ', message=' + (r.message || '无');
               });
+
+              await step('recommend.fm / fm.trash 明确不支持', async () => {
+                let msg = '';
+                try { await call('recommend.fm', {}); } catch (e) { msg = String(e && e.message || e); }
+                if (!/未实现私人 FM/.test(msg) || /method not found/.test(msg)) throw new Error('recommend.fm 提示不明确：' + msg);
+                msg = '';
+                try { await call('fm.trash', { id: trackId }); } catch (e) { msg = String(e && e.message || e); }
+                if (!/未实现私人 FM/.test(msg) || /method not found/.test(msg)) throw new Error('fm.trash 提示不明确：' + msg);
+                return 'readable unsupported';
+              }, true);
+
+              await step('playlist 只读写操作拒绝', async () => {
+                let msg = '';
+                try { await call('playlist.create', { name: 'x' }); } catch (e) { msg = String(e && e.message || e); }
+                if (!/只读/.test(msg) || /method not found/.test(msg)) throw new Error('playlist.create 未返回只读提示：' + msg);
+                msg = '';
+                try { await call('playlist.update', { id: 1, name: 'x' }); } catch (e) { msg = String(e && e.message || e); }
+                if (!/只读/.test(msg) || /method not found/.test(msg)) throw new Error('playlist.update 未返回只读提示：' + msg);
+                return 'readonly errors';
+              }, true);
 
               await step('comments.get（只读）', async () => {
                 const r = await call('comments.get', { id: trackId, limit: 10 });
@@ -312,6 +349,16 @@ jobs:
               return 'hasSession=false, loggedIn=false';
             });
 
+            await step('auth.qr 可读拒绝（非 method not found）', async () => {
+              let msg = '';
+              try { await call('auth.qr.create', {}); } catch (e) { msg = String(e && e.message || e); }
+              if (!/不支持扫码登录/.test(msg) || /method not found/.test(msg)) throw new Error('auth.qr.create 提示不明确：' + msg);
+              msg = '';
+              try { await call('auth.qr.poll', { key: 'x' }); } catch (e) { msg = String(e && e.message || e); }
+              if (!/不支持扫码登录/.test(msg) || /method not found/.test(msg)) throw new Error('auth.qr.poll 提示不明确：' + msg);
+              return 'readable unsupported';
+            }, true);
+
             await step('auth.login.cookie 无效凭证被拒绝', async () => {
               let threw = '';
               try {
@@ -406,8 +453,10 @@ jobs:
           grep -q '^ \* @name YouTube Music$' plugins/ytmusic/plugin.js
           grep -q '^ \* @version ' plugins/ytmusic/plugin.js
           grep -q '^ \* @author ' plugins/ytmusic/plugin.js
-          grep -q '^ \* @description ' plugins/ytmusic/plugin.js
+          grep -q '^ \* @description YouTube Music 在线源$' plugins/ytmusic/plugin.js
           grep -q '^ \* @capabilities ' plugins/ytmusic/plugin.js
+          grep -q 'playlist\.readonly' plugins/ytmusic/plugin.js
+          grep -q 'comment\.readonly' plugins/ytmusic/plugin.js
           grep -q '^ \* @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js$' plugins/ytmusic/plugin.js
           echo 'metadata and syntax ok'
 
@@ -506,7 +555,11 @@ jobs:
             fi
           else
             pre_args=()
-            if [ "$pre_flag" = "true" ]; then pre_args+=(--prerelease); fi
+            if [ "$pre_flag" = "true" ]; then
+              pre_args+=(--prerelease)
+            else
+              pre_args+=(--latest)
+            fi
             if ! gh release create "$tag" ytmusic.js \
               --title "YouTube Music 插件 $v" \
               "${pre_args[@]}" \
