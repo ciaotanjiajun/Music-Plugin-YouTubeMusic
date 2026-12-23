@@ -453,35 +453,51 @@ jobs:
           cp plugins/ytmusic/plugin.js ytmusic.js
           size=$(stat -c%s ytmusic.js)
           sha=$(sha256sum ytmusic.js | awk '{print $1}')
-          notes="自动发布自 \`${GITHUB_REF_NAME}@${GITHUB_SHA}\`。\`ytmusic.js\` 大小: \`${size}\` 字节；SHA256: \`${sha}\`"
+          notes_file="/tmp/ytmusic-release-notes.md"
+          printf '自动发布自 `%s@%s`。`ytmusic.js` 大小: `%s` 字节；SHA256: `%s`\n' \
+            "${GITHUB_REF_NAME}" "${GITHUB_SHA}" "${size}" "${sha}" > "$notes_file"
+          printf '\n### 真实联网自测（GitHub Actions）\n\n' >> "$notes_file"
           if [ -f /tmp/ytmusic-report/ytmusic-selftest.txt ]; then
-            report=$(tail -n 120 /tmp/ytmusic-report/ytmusic-selftest.txt)
-            notes="${notes}"$'\n\n'"### 真实联网自测（GitHub Actions）"$'\n\n'"```\n""${report}"$'\n```'
+            printf '```\n' >> "$notes_file"
+            tail -n 120 /tmp/ytmusic-report/ytmusic-selftest.txt >> "$notes_file"
+            printf '\n```\n' >> "$notes_file"
           else
-            notes="${notes}"$'\n\n'"### 真实联网自测（GitHub Actions）"$'\n\n'"本次未取得自测报告（selftest 未产出）。"
+            printf '本次未取得自测报告（selftest 未产出）。\n' >> "$notes_file"
           fi
-          # 可选：每个版本可在 .github/release-notes/<version>.md 补充正式版说明，自动附在发布记录后。
-          notes_file=".github/release-notes/${v}.md"
-          if [ -f "$notes_file" ]; then
-            notes="${notes}"$'\n\n'"$(cat "$notes_file")"
+          # 可选：每个版本可在 .github/release-notes/<version>.md 补充说明，自动附在发布记录后。
+          extra_notes=".github/release-notes/${v}.md"
+          if [ -f "$extra_notes" ]; then
+            printf '\n' >> "$notes_file"
+            cat "$extra_notes" >> "$notes_file"
           fi
+          report_failure() {
+            {
+              echo "category=$1"
+              cat /tmp/ytmusic-release.out 2>/dev/null || true
+            } > release-error.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add release-error.txt
+            git commit -m "debug: release failure diagnostics" >/dev/null 2>&1 || true
+            git push origin HEAD:main >/dev/null 2>&1 || true
+          }
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" ytmusic.js --clobber
+            if ! gh release upload "$tag" ytmusic.js --clobber > /tmp/ytmusic-release.out 2>&1; then report_failure upload; exit 1; fi
             if [ "$pre_flag" = "true" ]; then
-              gh release edit "$tag" --prerelease \
+              if ! gh release edit "$tag" --prerelease \
                 --title "YouTube Music 插件 $v" \
-                --notes "$notes" >/dev/null
+                --notes-file "$notes_file" > /tmp/ytmusic-release.out 2>&1; then report_failure edit-pre; exit 1; fi
             else
               # 正式版：同版本再发 / 测试版 [stable] 转正式版时，确保非 Pre-release 且重新标为 Latest。
-              gh release edit "$tag" --prerelease=false --latest \
+              if ! gh release edit "$tag" --prerelease=false --latest \
                 --title "YouTube Music 插件 $v" \
-                --notes "$notes" >/dev/null
+                --notes-file "$notes_file" > /tmp/ytmusic-release.out 2>&1; then report_failure edit-stable; exit 1; fi
             fi
           else
-            pre=()
-            if [ "$pre_flag" = "true" ]; then pre+=(--prerelease); fi
-            gh release create "$tag" ytmusic.js \
+            pre_args=()
+            if [ "$pre_flag" = "true" ]; then pre_args+=(--prerelease); fi
+            if ! gh release create "$tag" ytmusic.js \
               --title "YouTube Music 插件 $v" \
-              "${pre[@]}" \
-              --notes "$notes"
+              "${pre_args[@]}" \
+              --notes-file "$notes_file" > /tmp/ytmusic-release.out 2>&1; then report_failure create; exit 1; fi
           fi
