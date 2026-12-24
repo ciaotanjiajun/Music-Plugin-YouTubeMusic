@@ -1,10 +1,10 @@
 name: Publish YouTube Music plugin
 
-# 版本号锁定规则（2026-12-24）：
-# - 正式版只用发布当天日期 YYYY.MM.DD，一天最多一版；当前正式版 2026.12.24 是当天唯一正式版，今天不再发第二个正式版，下一次正式版最早 2026.12.25。
-# - 测试版固定用 2026.12.24.N，日期不递增，N 当天递增不复用；当前已发布 2026.12.24.1 / 2026.12.24.2，下一测试版固定 2026.12.24.3，tag 为 ytmusic-v2026.12.24.3，发布为 Pre-release。
-# - 发布校验：@version 与 PLUGIN_VERSION 必须一致且与实际发布标签一致；版本日期不得晚于上海时区当天；正式版版本日期必须等于发布当天。
-# - 仅修改注释、文档或无需发版的提交请在提交信息中加 [skip ci]，避免触发正式版重新发布。
+# 版本号与 GitHub Release 标记规则（2026-12-24）：
+# - 日期型版本使用发布当天日期 YYYY.MM.DD，一天最多一版；2026.12.24 已用于当天唯一日期型版本，今天后续版本不得再使用同日期，下一次日期型版本最早 2026.12.25。
+# - 序号型版本固定用 2026.12.24.N，日期不递增，N 当天递增不复用；当前已发布 2026.12.24.1 / 2026.12.24.2 / 2026.12.24.3 / 2026.12.24.4，下一序号固定为 2026.12.24.5，tag 为 ytmusic-v2026.12.24.5，GitHub Release 标记为 Pre-release。
+# - 发布校验：@version 与 PLUGIN_VERSION 必须一致且与实际发布标签一致；版本日期不得晚于上海时区当天；日期型版本日期必须等于发布当天。
+# - 仅修改注释、文档或无需发版的提交请在提交信息中加 [skip ci]，避免触发自动发布。
 #
 # 触发说明：推送到 main 且改动 plugins/ytmusic/plugin.js 或本工作流时自动触发发布；workflow_dispatch 仅用于补发或重跑。
 on:
@@ -361,7 +361,7 @@ jobs:
             exit 1
           fi
           if [ "$pre" = "false" ] && [ "$vdate" != "$today" ]; then
-            echo "stable version date '$vdate' must equal release day '$today' (Asia/Shanghai)" >&2
+            echo "date-only version date '$vdate' must equal release day '$today' (Asia/Shanghai)" >&2
             exit 1
           fi
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
@@ -375,7 +375,7 @@ jobs:
           name: ytmusic-selftest-report
           path: /tmp/ytmusic-report
 
-      - name: Publish GitHub Release (stable Latest / test Pre-release)
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
@@ -423,7 +423,7 @@ jobs:
             else
               if ! gh release edit "$tag" --prerelease=false --latest \
                 --title "YouTube Music 插件 $v" \
-                --notes-file "$notes_file" > /tmp/ytmusic-release.out 2>&1; then report_failure edit-stable; exit 1; fi
+                --notes-file "$notes_file" > /tmp/ytmusic-release.out 2>&1; then report_failure edit-release; exit 1; fi
             fi
           else
             pre_args=()
