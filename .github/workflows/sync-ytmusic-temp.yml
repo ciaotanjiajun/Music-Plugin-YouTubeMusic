@@ -1,8 +1,8 @@
-name: temp-sync-ytmusic
+name: Sync ytmusic audit files (temporary)
 
-# trigger 2
 on:
   push:
+    branches: [main]
     paths:
       - '.github/workflows/sync-ytmusic-temp.yml'
 
@@ -11,21 +11,33 @@ permissions:
 
 jobs:
   sync:
-    if: contains(github.event.head_commit.message, '[sync-file]')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Download and commit files
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download files
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p tests .github/release-notes
-          curl -fsSL -o plugins/ytmusic/plugin.js "https://aka.doubaocdn.com/s/ok3jq8MvYW"
-          curl -fsSL -o tests/ytmusic_regression_test.js "https://aka.doubaocdn.com/s/jtP92F5DVf"
-          curl -fsSL -o .github/release-notes/2026.12.24.5.md "https://aka.doubaocdn.com/s/X3Iv6kYQ0p"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          curl -fsSL 'https://aka.doubaocdn.com/s/ok3jq8MvYW' -o plugins/ytmusic/plugin.js
+          curl -fsSL 'https://aka.doubaocdn.com/s/jtP92F5DVf' -o tests/ytmusic_regression_test.js
+          curl -fsSL 'https://aka.doubaocdn.com/s/X3Iv6kYQ0p' -o .github/release-notes/2026.12.24.5.md
+          ls -l plugins/ytmusic/plugin.js tests/ytmusic_regression_test.js .github/release-notes/2026.12.24.5.md
+
+      - name: Commit files
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then
+            echo 'no changes to commit'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add plugins/ytmusic/plugin.js tests/ytmusic_regression_test.js .github/release-notes/2026.12.24.5.md
-          git diff --cached --stat
-          git commit -m "fix(ytmusic): full function audit fixes and regression tests [skip ci]" || true
+          git commit -m 'fix(ytmusic): full function audit fixes and regression tests [skip ci]'
           git push origin HEAD:main
