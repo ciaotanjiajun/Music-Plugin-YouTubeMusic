@@ -81,12 +81,21 @@
 
 双通道口径与宿主一致：
 
-- **正式版**：`@version` 为 `YYYY.MM.DD`，tag 为 `ytmusic-vYYYY.MM.DD`，发布为普通 Release 并标为 Latest，附 `ytmusic.js`。
-- **测试版**：`@version` 为 `YYYY.MM.DD.N`「`N` 为当天第 N 版」，tag 为 `ytmusic-vYYYY.MM.DD.N`，发布为 Pre-release，不影响 Latest，附 `ytmusic.js`；仅供手动下载与测试，不进入正式版在线更新通道。
+- **正式版**：`@version` 为 `YYYY.MM.DD`，tag 为 `ytmusic-vYYYY.MM.DD`，发布为普通 Release 并标为 Latest，附 `ytmusic.js`；版本日期只能使用实际发布当天日期，一天最多一版，禁止使用未来日期。
+- **测试版**：`@version` 为 `YYYY.MM.DD.N`「日期固定为当天日期不递增，`N` 为当天递增且不复用的第 N 版」，tag 为 `ytmusic-vYYYY.MM.DD.N`，发布为 Pre-release，不影响 Latest，附 `ytmusic.js`；仅供手动下载与测试，不进入正式版在线更新通道。
 - 提交信息带 `[stable]` 标记时，允许把同版本号的测试版转为正式版发布。
 - 可选：在 `.github/release-notes/<version>.md` 补充版本说明，会自动附在发布记录末尾。
 
+版本号锁定规则：
+
+- 版本日期只取实际发布当天，不得预支未来日期；发布前必须核对 `@version`、`PLUGIN_VERSION`、Tag、README 与工作流注释中的版本日期一致且不晚于当天。
+- `2026.12.24` 是 2026-12-24 当天唯一正式版，今天不再发布第二个正式版；下一次正式版最早为 `2026.12.25`。
+- 测试版固定使用 `2026.12.24.N`，日期不能递增；`2026.12.24.1` 与 `2026.12.24.2` 已发布且不复用，下一版测试版固定使用 `2026.12.24.3`，Tag 为 `ytmusic-v2026.12.24.3`，发布为 Pre-release。
+- 后续完成真实网络环境下的音译歌词验证结果或新的取流修复后，先发布 `2026.12.24.3` 测试版验收，不提前发 `2026.12.25` 正式版，也不复用旧测试序号。
+
 当前发布状态：测试版 `2026.12.24.2`「Pre-release，tag `ytmusic-v2026.12.24.2`」与更早的 `2026.12.24.1` 保留用于验收留档；正式版 `2026.12.24`「tag `ytmusic-v2026.12.24`，Latest，普通 Release，资产 `ytmusic.js`，大小 `160000` 字节，SHA-256 `cf4949ffd2ba2ec7ded626a7dba325bd829c4db113bb66b93a41b983acb87edc`」已更新为包含 `auth.cookie.help` / `auth.cookie.export`、备用客户端取流回退与诊断、Cookie-only 登录说明的最新构建；`/releases/latest/download/ytmusic.js` 指向正式版资产，资产名固定为 `ytmusic.js`。
+
+核对结果：仓库全部 Release 与 Tag 仅有 `ytmusic-v2026.12.24`、`ytmusic-v2026.12.24.1`、`ytmusic-v2026.12.24.2`，未发现 `2026.12.25` 及之后的版本；`@version` 与 `PLUGIN_VERSION` 均为 `2026.12.24`，与正式版 Tag 一致。
 
 ## 已知限制
 
