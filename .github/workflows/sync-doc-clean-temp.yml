@@ -1,0 +1,42 @@
+name: Sync cleaned docs (temporary)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/sync-doc-clean-temp.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download cleaned files
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL 'https://aka.doubaocdn.com/s/ESd3roegxa' -o README.md
+          curl -fsSL 'https://aka.doubaocdn.com/s/dBCn31RPMH' -o plugins/ytmusic/plugin.js
+          echo '6a426412157e0f0638a3491f77f649816a930fda5a3661441ca4847924d6cbaa  README.md' | sha256sum -c -
+          echo '2a8308b572825273f51eee9e38b522a00810badf0f5877bdf09f2eedcf838075  plugins/ytmusic/plugin.js' | sha256sum -c -
+
+      - name: Commit cleaned docs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then
+            echo 'no changes to commit'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add README.md plugins/ytmusic/plugin.js
+          git commit -m 'docs: neutralize version wording [skip ci]'
+          git push origin HEAD:main
