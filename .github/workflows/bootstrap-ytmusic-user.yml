@@ -1,3 +1,4 @@
+# trigger user profile bootstrap after skipped initial commit
 name: Bootstrap ytmusic user profile plugin
 on:
   push:
