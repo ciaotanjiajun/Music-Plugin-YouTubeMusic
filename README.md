@@ -36,18 +36,19 @@
 - **歌单（只读）| 艺人 | 专辑**：`playlist.get` 解析歌单头与曲目（含 continuation 分页，上限 500 首，2 分钟缓存），无歌单头的自动生成电台歌单回退曲目信息；`playlist.tracks` 只读分页，写操作抛出明确只读错误；`playlist.create` | `playlist.subscribe` | `playlist.update` | `playlist.delete` | `playlist.reorder` | `like.set` 均抛出「歌单能力仅为只读」的可读错误，不返回 `method not found`；`playlist.user` | `playlist.likedIds` 暂不支持账号歌单 / 收藏列表并给出明确原因；`artist.detail` | `artist.songs` 解析艺人头、简介、热门歌曲与完整歌曲列表；`album.detail` 解析专辑头、曲目（上限 300 首），`publishTimeMs` 保持 `0`，不虚构具体发行日期。
 - **评论（只读）**：`comments.get` 只读解析 YouTube 评论区的首屏评论「热门列表为空，不伪造热门评论」；已在 `@capabilities` 声明 `comment` 与 `comment.readonly`，宿主展示评论入口；`comments.add` | `comments.delete` 抛出「评论能力仅为只读浏览」的明确拒绝原因。
 - **账号登录**：`auth.login.cookie` 支持整串 Cookie 或单独粘贴 `__Secure-3PAPISID` 的 Value，清理并校验 `__Secure-3PAPISID`「兼容 `__Secure-1PAPISID` / `SAPISID`」，先向 `account/account_menu` 验证 Cookie 有效再落盘；`auth.cookie.help` 无入参返回 `mode: single`、`fields: ['__Secure-3PAPISID']`、`summary`、`steps` 与 `placeholder`；`auth.cookie.export` 已登录返回 `{ cookie: '完整 Cookie 字符串' }`，未登录抛「当前未登录，无法导出 Cookie」；登录成功持久化 Cookie，`auth.logout` 清空插件内 `state.cookie`；`auth.account` 返回登录态账号昵称 / 头像 / 数值 ID，检测 Cookie 失效时清理本地凭证；其他接口遇到 HTTP 401 / 未认证错误也会清理失效 Cookie 并提示重新登录；日志与错误文案不包含 Cookie 或 Token。
+- **账号资料与最近在听**：`@capabilities` 声明 `user`，实现 `user.detail` 与 `user.level`。`user.detail` 使用现有 `authAccount` 返回的真实账号信息作为 `userId` | `nickname` | `avatarUrl` 来源；签名、关注、粉丝、动态、听歌量、生日、省份、城市等拿不到的字段诚实返回空字符串或 `0`。最近在听通过 InnerTube `browse`「`browseId: FEmusic_history`」获取，解析 `musicShelfRenderer` | `musicPlaylistShelfRenderer` | `musicResponsiveListItemRenderer` | `playlistPanelVideoRenderer` 等曲目节点，映射为现有曲目 DTO，按视频 ID 去重并保持最近播放顺序，上限 30 首；历史接口失败、Cookie 失效或确实没有记录时返回空 `recentSongs` 并记录日志，不让 `user.detail` 整体失败；Cookie 失效时按现有认证逻辑清理本地凭证并提示重新登录。`user.level` 返回 `{ level: 0, progress: 0, listenSongs: 0, nextPlayCount: 0 }`，不伪造平台等级。
 - **纯 JavaScript**：无任何宿主扩展依赖，内置 SHA-1 / UTF-8 工具用于 `SAPISIDHASH` 鉴权；数值 ID 与 YouTube 原始 ID 的映射持久化在 `state.json`「上限 9000 条」，重启后旧 ID 仍可使用。
 
 ## 支持的在线源
 
-| 在线源 | 标识 | 搜索 \| 详情 | 登录 | 歌单 | 推荐 \| 榜单 | 歌词 | 评论 |
-|---|---|---|---|---|---|---|---|
-| **YouTube Music** | `ytmusic` | ✅ 曲目 / 艺人 / 专辑 / 歌单 | ✅ Cookie | 👁 只读浏览 | ✅ 推荐歌单 \| 榜单 | ✅ 行级时间轴 + 无时间轴静态文本 | 👁 只读浏览 |
+| 在线源 | 标识 | 搜索 \| 详情 | 登录 | 账号资料 | 歌单 | 推荐 \| 榜单 | 歌词 | 评论 |
+|---|---|---|---|---|---|---|---|---|
+| **YouTube Music** | `ytmusic` | ✅ 曲目 / 艺人 / 专辑 / 歌单 | ✅ Cookie | ✅ 资料 + 最近在听 | 👁 只读浏览 | ✅ 推荐歌单 \| 榜单 | ✅ 行级时间轴 + 无时间轴静态文本 | 👁 只读浏览 |
 
 说明：
 
-- 当前源码：[`plugins/ytmusic/plugin.js`](plugins/ytmusic/plugin.js)，`@capabilities`：`search, track, stream, lyric, playlist, playlist.readonly, comment, comment.readonly, recommend, chart, artist, album, auth, auth.cookie`。
-- 只声明真实已实现的能力：`playlist` / `comment` 以及显式的 `playlist.readonly` / `comment.readonly` 只读标记已写入 `@capabilities`，让宿主正确显示歌单 / 评论入口；`*.readonly` 是只读声明标记，主程序当前版本按基础能力名（`playlist` / `comment`）显示入口，写操作由插件抛出明确的只读错误。未声明 `recommend.daily`、`recommend.public` 与 `fm`，发现页不展示每日推荐与私人 FM；未实现 MV、播客、扫码 / 设备码 / 短信登录、账号歌单 / 收藏读取与评论发布，因此未声明 `mv` / `podcast` / `auth.qr` 等能力；`recommend.fm` / `fm.trash` 也返回明确的不支持说明，而不是 `method not found`。
+- 当前源码：[`plugins/ytmusic/plugin.js`](plugins/ytmusic/plugin.js)，`@capabilities`：`search, track, stream, lyric, playlist, playlist.readonly, comment, comment.readonly, recommend, chart, artist, album, user, auth, auth.cookie`。
+- 只声明真实已实现的能力：`playlist` / `comment` 以及显式的 `playlist.readonly` / `comment.readonly` 只读标记已写入 `@capabilities`，让宿主正确显示歌单 / 评论入口；`user` 对应已实现的 `user.detail` / `user.level`；`*.readonly` 是只读声明标记，主程序当前版本按基础能力名（`playlist` / `comment`）显示入口，写操作由插件抛出明确的只读错误。未声明 `recommend.daily`、`recommend.public` 与 `fm`，发现页不展示每日推荐与私人 FM；未实现 MV、播客、扫码 / 设备码 / 短信登录、账号歌单 / 收藏读取与评论发布，因此未声明 `mv` / `podcast` / `auth.qr` 等能力；`recommend.fm` / `fm.trash` 也返回明确的不支持说明，而不是 `method not found`。
 - 插件分正式版 | 测试版双通道，随宿主「设置 → 更新渠道」切换；稳定版只接收正式版本，测试版可额外接收测试版更新。
 
 ## 安装
@@ -56,7 +57,7 @@
 - 手动安装地址：<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js>
 - 也可以在播放器插件页「＋」里「从地址导入」或「从文件导入」该 `.js`「Android 走 SAF」。
 - 安装后落盘在宿主数据目录 `<数据根>/plugins/ytmusic/`「`plugin.js` | `manifest.json` | `state.json`」；Windows 与 Android 完全同构。
-- 当前已发布正式版 `2026.12.24`「tag `ytmusic-v2026.12.24`，Latest，资产 `ytmusic.js`，大小 `160000` 字节，SHA-256 `cf4949ffd2ba2ec7ded626a7dba325bd829c4db113bb66b93a41b983acb87edc`」：<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js>；验收测试版 `2026.12.24.2` 为 Pre-release「<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/tag/ytmusic-v2026.12.24.2>」，不占用 Latest 通道；更早的 `2026.12.24.1` 也保留为 Pre-release。
+- 当前已发布正式版 `2026.12.24`「tag `ytmusic-v2026.12.24`，Latest，资产 `ytmusic.js`，大小 `160000` 字节，SHA-256 `cf4949ffd2ba2ec7ded626a7dba325bd829c4db113bb66b93a41b983acb87edc`」：<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js>；最新验收测试版 `2026.12.24.3` 为 Pre-release「<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/tag/ytmusic-v2026.12.24.3>」，资产 `ytmusic.js`，大小 `165045` 字节，SHA-256 `3f90090cb9acb2549104970e71350e7abdbacfd41558466bca79ad8362dfd604`，不占用 Latest 通道；更早的 `2026.12.24.2` 与 `2026.12.24.1` 也保留为 Pre-release。
 
 ### Cookie 登录步骤（`ytmusic`）
 
@@ -71,7 +72,7 @@
 
 - 单文件 JavaScript，头部 JSDoc 声明 `@id` | `@name` | `@version` | `@description` | `@author` | `@capabilities` | `@updateUrl`；
 - 导出 `module.exports = { dispatch(method, params) }`；
-- 当前 `ytmusic` 插件实现的方法：`handshake`、`shutdown`、`search.tracks` | `search.artists` | `search.albums` | `search.playlists`「`search.users` | `search.podcastShows` | `search.mvs` 返回空」、`track.detail`、`stream.resolve`、`lyric.get`、`playlist.get` | `playlist.tracks` | `playlist.hot`、`recommend.playlists`、`charts.list`、`artist.detail` | `artist.songs`、`album.detail`、`comments.get`「`comments.add` | `comments.delete` 明确提示仅支持只读」、`auth.state` | `auth.account` | `auth.login.cookie` | `auth.cookie.help` | `auth.cookie.export` | `auth.logout`；`recommend.daily` 方法仅作兼容保留但未声明能力，发现页不展示；`recommend.fm` | `fm.trash` 明确提示未实现私人 FM；`auth.qr.create` | `auth.qr.poll` 与手机号 / 密码 / 短信登录返回可读的不支持说明与 Cookie 获取步骤；`playlist.create` | `playlist.subscribe` | `playlist.update` | `playlist.delete` | `playlist.reorder` | `like.set` 返回只读错误；`playlist.user` | `playlist.likedIds` 返回明确未支持说明；
+- 当前 `ytmusic` 插件实现的方法：`handshake`、`shutdown`、`search.tracks` | `search.artists` | `search.albums` | `search.playlists`「`search.users` | `search.podcastShows` | `search.mvs` 返回空」、`track.detail`、`stream.resolve`、`lyric.get`、`playlist.get` | `playlist.tracks` | `playlist.hot`、`recommend.playlists`、`charts.list`、`artist.detail` | `artist.songs`、`album.detail`、`comments.get`「`comments.add` | `comments.delete` 明确提示仅支持只读」、`user.detail` | `user.level`、`auth.state` | `auth.account` | `auth.login.cookie` | `auth.cookie.help` | `auth.cookie.export` | `auth.logout`；`recommend.daily` 方法仅作兼容保留但未声明能力，发现页不展示；`recommend.fm` | `fm.trash` 明确提示未实现私人 FM；`auth.qr.create` | `auth.qr.poll` 与手机号 / 密码 / 短信登录返回可读的不支持说明与 Cookie 获取步骤；`playlist.create` | `playlist.subscribe` | `playlist.update` | `playlist.delete` | `playlist.reorder` | `like.set` 返回只读错误；`playlist.user` | `playlist.likedIds` 返回明确未支持说明；
 - 完整协议与宿主 API 见主程序仓库的 [`docs/PLUGIN_PROTOCOL.md`](https://github.com/ciaotanjiajun/Music/blob/main/docs/PLUGIN_PROTOCOL.md)。
 - 第三方可以按同一协议自写在线源插件，通过宿主插件页导入即可运行。
 
@@ -90,12 +91,12 @@
 
 - 版本日期只取实际发布当天，不得预支未来日期；发布前必须核对 `@version`、`PLUGIN_VERSION`、Tag、README 与工作流注释中的版本日期一致且不晚于当天。
 - `2026.12.24` 是 2026-12-24 当天唯一正式版，今天不再发布第二个正式版；下一次正式版最早为 `2026.12.25`。
-- 测试版固定使用 `2026.12.24.N`，日期不能递增；`2026.12.24.1` 与 `2026.12.24.2` 已发布且不复用，下一版测试版固定使用 `2026.12.24.3`，Tag 为 `ytmusic-v2026.12.24.3`，发布为 Pre-release。
-- 后续完成真实网络环境下的音译歌词验证结果或新的取流修复后，先发布 `2026.12.24.3` 测试版验收，不提前发 `2026.12.25` 正式版，也不复用旧测试序号。
+- 测试版固定使用 `2026.12.24.N`，日期不能递增；`2026.12.24.1`、`2026.12.24.2` 与 `2026.12.24.3` 已发布且不复用，下一版测试版固定使用 `2026.12.24.4`，Tag 为 `ytmusic-v2026.12.24.4`，发布为 Pre-release。
+- 本轮先发布 `2026.12.24.3` 测试版用于账号资料与最近在听功能验收，不提前发 `2026.12.25` 正式版，也不复用旧测试序号。
 
-当前发布状态：测试版 `2026.12.24.2`「Pre-release，tag `ytmusic-v2026.12.24.2`」与更早的 `2026.12.24.1` 保留用于验收留档；正式版 `2026.12.24`「tag `ytmusic-v2026.12.24`，Latest，普通 Release，资产 `ytmusic.js`，大小 `160000` 字节，SHA-256 `cf4949ffd2ba2ec7ded626a7dba325bd829c4db113bb66b93a41b983acb87edc`」已更新为包含 `auth.cookie.help` / `auth.cookie.export`、备用客户端取流回退与诊断、Cookie-only 登录说明的最新构建；`/releases/latest/download/ytmusic.js` 指向正式版资产，资产名固定为 `ytmusic.js`。
+当前发布状态：最新测试版 `2026.12.24.3`「Pre-release，tag `ytmusic-v2026.12.24.3`，资产 `ytmusic.js`，大小 `165045` 字节，SHA-256 `3f90090cb9acb2549104970e71350e7abdbacfd41558466bca79ad8362dfd604`」包含 `user` 能力声明、`user.detail` 账号资料与 `FEmusic_history` 最近在听解析、`user.level` 零值返回与相关自测；正式版 `2026.12.24`「tag `ytmusic-v2026.12.24`，Latest，普通 Release，资产 `ytmusic.js`，大小 `160000` 字节，SHA-256 `cf4949ffd2ba2ec7ded626a7dba325bd829c4db113bb66b93a41b983acb87edc`」仍为今天唯一正式版；`/releases/latest/download/ytmusic.js` 指向正式版资产，资产名固定为 `ytmusic.js`。
 
-核对结果：仓库全部 Release 与 Tag 仅有 `ytmusic-v2026.12.24`、`ytmusic-v2026.12.24.1`、`ytmusic-v2026.12.24.2`，未发现 `2026.12.25` 及之后的版本；`@version` 与 `PLUGIN_VERSION` 均为 `2026.12.24`，与正式版 Tag 一致。
+核对结果：仓库全部 Release 与 Tag 为 `ytmusic-v2026.12.24`、`ytmusic-v2026.12.24.1`、`ytmusic-v2026.12.24.2`、`ytmusic-v2026.12.24.3`，未发现 `2026.12.25` 及之后的版本；当前源码 `@version` 与 `PLUGIN_VERSION` 均为 `2026.12.24.3`，对应最新 Pre-release Tag。
 
 ## 已知限制
 
@@ -104,6 +105,7 @@
 - **共享出口 / 云主机网络**：YouTube 可能对云主机、CI 共享出口的播放接口「`player`」要求登录或人机验证。插件在 `playabilityStatus.status=OK` 但 `streamingData` 无音频格式或 `hlsManifestUrl` 时也会继续尝试官方公开的 `android_music`、`visionos`、`tv_samsung` 备用客户端，并记录每个客户端的 `client` | `playabilityStatus` | 音频格式数 | `hls` | 失败原因；仍被要求登录时返回「YouTube 要求验证当前网络环境…」可读错误，不返回伪造地址。GitHub Actions 自测中的 `stream.resolve` 因此可能标为环境警告「`WARN`」；实际取流播放请在用户本地网络「必要时先登录自有账号 Cookie」验收。
 - **歌词**：YouTube Music 官方歌词在部分曲目提供行级时间轴（无逐字 YRC），部分曲目只有静态文本。有行级时间轴时返回标准 `[mm:ss.xx]` LRC；只有静态歌词时只返回不带时间戳的纯文本并在 `message` 中注明「仅静态歌词…未估算时间轴」，宿主按静态文本展示，不再用按曲目时长均匀估算的假时间轴，避免高亮漂移。`yrc` | `ytlrc` | `yromalrc` 明确返回空字符串，由宿主回退按行线性进度。`withRomaji` 严格生效；YouTube Music 官方接口未提供翻译 / 罗马音时 `translated` / `romaji` 诚实返回空字符串（若响应实际包含翻译 / 罗马音侧栏字段才会解析）。timed lyrics 解析异常会将 `id`、`lyricsId`、mobile / web browse 状态和错误写入插件日志。
 - **账号能力范围**：仅开放 Cookie 登录「`__Secure-3PAPISID` 等」，日志与错误不打印 Cookie / Token，`auth.cookie.help` 提供明确的单字段获取步骤，`auth.cookie.export` 支持宿主在登录成功后导出并保存，登出清空插件内 Cookie；登录态仅用于访问用户自有账号有权访问的内容。Google OAuth 设备码登录需要应用 `client_id` / `client_secret`，且 OAuth 令牌无法替代 YouTube Music 的 Cookie / `SAPISIDHASH` 会话，本插件不内置密钥，因此不启用；扫码 / 手机号 / 密码 / 短信登录同样未实现，调用对应 RPC 会返回可读的 Cookie 登录步骤。较早版本主程序的登录页字段名对 `ytmusic` 仍显示 `MUSIC_U`（`login_page.dart` 硬编码，未修改主程序），请按 README 步骤复制 `__Secure-3PAPISID`。歌单能力为只读：未实现创建 / 修改 / 删除 / 收藏歌单、喜欢歌曲、账号歌单与收藏列表读取，对应 RPC 返回明确的只读或未支持说明；评论只读，未实现发布 / 删除，已声明 `comment` / `comment.readonly`，宿主可能显示评论入口但提交会被明确拒绝。
+- **账号资料与最近在听**：`user.detail` 仅返回当前登录账号的真实资料，`userId` | `nickname` | `avatarUrl` 来自 `auth.account` 的 `account/account_menu`；签名、关注、粉丝、动态、订阅数、听歌量、生日、省份、城市与等级体系在 YouTube Music 公开／账号菜单接口中拿不到，插件固定返回空字符串或 `0`，不伪造；传入其他用户 `uid` 时返回空资料，避免串用当前账号。最近在听调用 `FEmusic_history`，需要有效登录 Cookie；接口失败、Cookie 失效、无记录或结构变化时返回空 `recentSongs` 并记录日志，不影响 `user.detail` 其余字段；`user.level` 固定返回 `{ level: 0, progress: 0, listenSongs: 0, nextPlayCount: 0 }`。
 - **私人 FM**：YouTube Music 的 radio / `next` 队列依赖单曲种子、队列续页与账号反馈令牌，当前协议下无法稳定实现连续私人 FM、下一首与「不喜欢」；未声明 `fm` 能力，`recommend.fm` / `fm.trash` 返回明确不支持说明，不伪造队列数据。
 - **评论**：`comments.get` 依赖 YouTube 网页端上下文，若遇到自动化校验或接口变更可能返回空列表或可读错误，不影响搜索 / 取流 / 歌词核心链路；评论已按只读能力声明，宿主入口可展示，写操作会被明确拒绝。
 - **推荐与榜单**：当前未声明 `recommend.daily` 能力，发现页不展示每日推荐；插件虽保留 `recommend.daily` 兼容方法，但不作为可用能力对外声明。`charts.list` 使用全球榜单「`ZZ`」，不含按国家切换；首页或榜单接口返回结构变化时可能回退到榜单歌单。
