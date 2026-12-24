@@ -1,5 +1,12 @@
 name: Publish YouTube Music plugin
 
+# 版本号锁定规则（2026-12-24）：
+# - 正式版只用发布当天日期 YYYY.MM.DD，一天最多一版；当前正式版 2026.12.24 是当天唯一正式版，今天不再发第二个正式版，下一次正式版最早 2026.12.25。
+# - 测试版固定用 2026.12.24.N，日期不递增，N 当天递增不复用；当前已发布 2026.12.24.1 / 2026.12.24.2，下一测试版固定 2026.12.24.3，tag 为 ytmusic-v2026.12.24.3，发布为 Pre-release。
+# - 发布校验：@version 与 PLUGIN_VERSION 必须一致且与实际发布标签一致；版本日期不得晚于上海时区当天；正式版版本日期必须等于发布当天。
+# - 仅修改注释、文档或无需发版的提交请在提交信息中加 [skip ci]，避免触发正式版重新发布。
+#
+# 触发说明：推送到 main 且改动 plugins/ytmusic/plugin.js 或本工作流时自动触发发布；workflow_dispatch 仅用于补发或重跑。
 on:
   push:
     branches: [main]
@@ -345,6 +352,17 @@ jobs:
           fi
           if printf '%s' "${COMMIT_MSG:-}" | grep -qF '[stable]'; then
             pre=false
+          fi
+          today=$(TZ=Asia/Shanghai date +%Y.%m.%d)
+          vdate="$v"
+          if [[ "$v" == *.*.*.* ]]; then vdate="${v%.*}"; fi
+          if [[ "$vdate" > "$today" ]]; then
+            echo "version date '$vdate' is later than today '$today' (Asia/Shanghai)" >&2
+            exit 1
+          fi
+          if [ "$pre" = "false" ] && [ "$vdate" != "$today" ]; then
+            echo "stable version date '$vdate' must equal release day '$today' (Asia/Shanghai)" >&2
+            exit 1
           fi
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
           echo "version=$v" >> "$GITHUB_OUTPUT"
