@@ -1,4 +1,5 @@
 name: Bootstrap README version audit
+# Temporary workflow: sync README only, never touches plugin.js or release workflow.
 
 on:
   push:
