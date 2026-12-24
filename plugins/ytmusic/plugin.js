@@ -1,20 +1,20 @@
 /**
  * @id ytmusic
  * @name YouTube Music
- * @version 2026.12.24.4
+ * @version 2026.12.24.5
  * @author ciaotanjiajun
  * @description YouTube Music 在线源
- * @capabilities search,track,stream,lyric,playlist,playlist.readonly,comment,comment.readonly,recommend,chart,artist,album,user,auth,auth.cookie
+ * @capabilities search,track,stream,lyric,playlist,playlist.readOnly,comment,comment.readonly,recommend,chart,artist,album,user,auth,auth.cookie
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js
  */
 
 // 插件版本号单一来源：头部 @version 与 handshake 返回值均从这里读取。
 // 日期型版本 YYYY.MM.DD（普通 GitHub Release）；序号型版本 YYYY.MM.DD.N（GitHub Pre-release）。
-const PLUGIN_VERSION = '2026.12.24.4';
+const PLUGIN_VERSION = '2026.12.24.5';
 const PROTOCOL_VERSION = 1;
 const CAPABILITIES = [
   'search', 'track', 'stream', 'lyric',
-  'playlist', 'playlist.readonly',
+  'playlist', 'playlist.readOnly',
   'comment', 'comment.readonly',
   'recommend', 'chart', 'artist', 'album', 'user',
   'auth', 'auth.cookie',
@@ -815,7 +815,7 @@ function formatPlayerDiagnostics(diags) {
   const out = [];
   for (let i = 0; i < diags.length; i++) {
     const d = diags[i];
-    out.push((d.client || 'unknown') + ' ' + (d.status || 'ERR')
+    out.push((d.client || 'unknown') + (d.clientName ? '/' + d.clientName : '') + ' ' + (d.status || 'ERR')
       + ' audio=' + (d.audioCount || 0) + ' hls=' + (d.hasHls ? '1' : '0')
       + (d.reason ? '（' + clean(d.reason).slice(0, 80) + '）' : ''));
   }
@@ -1370,12 +1370,9 @@ function rawArtistFromMRLIR(data, fallbackName) {
     }
   }
   const channelId = normalizeArtistChannelId(bid);
-  if (!/^UC/.test(channelId) && !/^MPLA/.test(bid)) {
-    if (!fallbackName) return null;
-  }
   const ft = parseFlexTextAndRuns(d);
   const name = clean(ft.title || titleOfRenderer(d) || fallbackName || '');
-  if (!name || !channelId) return null;
+  if (!name || !/^UC/.test(channelId)) return null;
   return {
     channelId: channelId,
     name: name.slice(0, 200),
@@ -1495,8 +1492,10 @@ function rawArtistFromTwoRow(data) {
   if (!bid || !/^(UC|MPLA)/.test(bid)) return null;
   const name = titleOfRenderer(d);
   if (!name) return null;
+  const channelId = normalizeArtistChannelId(bid);
+  if (!/^UC/.test(channelId)) return null;
   return {
-    channelId: normalizeArtistChannelId(bid),
+    channelId: channelId,
     name: name.slice(0, 200),
     avatarUrl: extractThumb(d),
   };
@@ -2159,8 +2158,9 @@ function isHardPlayerRestriction(err) {
   return tag === 'premium' || tag === 'region' || tag === 'copyright'
     || tag === 'private' || tag === 'drm' || tag === 'input' || tag === 'stale';
 }
-async function fetchPlayerResponseEx(videoId) {
+async function fetchPlayerResponseEx(videoId, resolveBr) {
   const vid = toStr(videoId).trim();
+  const wantResolve = resolveBr !== undefined && resolveBr !== null;
   if (!vid) throw yerr('缺少曲目 ID，无法获取播放地址', 'input');
   const st = ytDatestampOffset(-1);
   const body = {
@@ -2193,14 +2193,29 @@ async function fetchPlayerResponseEx(videoId) {
     diagnostics.push(pdiag);
     hostLog('player 客户端诊断：' + formatPlayerDiagnostic(pdiag));
     if (playerResponseUsable(primary)) {
-      primary.__clientDiagnostics = diagnostics;
-      return { response: primary, metaResponse: primary, diagnostics: diagnostics, error: null };
-    }
-    if (playerResponseOk(primary) && asMap(primary.videoDetails).videoId) metaResponse = primary;
-    primaryErr = mapPlayabilityError(primary);
-    if (!primaryErr) {
-      const detail = pdiag.sawDrm ? '返回的音频格式受 DRM 保护' : 'playabilityStatus=OK 但 streamingData 无音频格式且无 hlsManifestUrl';
-      primaryErr = yerr('该歌曲未返回可播放的音频流（client=web_music/WEB_REMIX：' + detail + '）', 'no_stream');
+      if (!wantResolve) {
+        primary.__clientDiagnostics = diagnostics;
+        return { response: primary, metaResponse: primary, resolved: null, diagnostics: diagnostics, error: null };
+      }
+      const resolved = await tryResolveStreamResponse(primary, vid, resolveBr);
+      if (resolved.ok) {
+        primary.__clientDiagnostics = diagnostics;
+        primary.__resolved = resolved;
+        return { response: primary, metaResponse: primary, resolved: resolved, diagnostics: diagnostics, error: null };
+      }
+      primaryErr = resolved.error;
+      if (playerResponseOk(primary) && asMap(primary.videoDetails).videoId) metaResponse = primary;
+      hostLog('player 主客户端取流失败：client=web_music/WEB_REMIX error=' + shortMsg(primaryErr));
+      if (isHardPlayerRestriction(primaryErr)) {
+        return { response: null, metaResponse: null, resolved: null, diagnostics: diagnostics, error: primaryErr };
+      }
+    } else {
+      if (playerResponseOk(primary) && asMap(primary.videoDetails).videoId) metaResponse = primary;
+      primaryErr = mapPlayabilityError(primary);
+      if (!primaryErr) {
+        const detail = pdiag.sawDrm ? '返回的音频格式受 DRM 保护' : 'playabilityStatus=OK 但 streamingData 无音频格式且无 hlsManifestUrl';
+        primaryErr = yerr('该歌曲未返回可播放的音频流（client=web_music/WEB_REMIX：' + detail + '）', 'no_stream');
+      }
     }
   } catch (e) {
     primaryErr = e;
@@ -2228,9 +2243,25 @@ async function fetchPlayerResponseEx(videoId) {
       diagnostics.push(diag);
       hostLog('player 客户端诊断：' + formatPlayerDiagnostic(diag));
       if (playerResponseUsable(alt)) {
-        alt.__clientDiagnostics = diagnostics;
-        hostLog('player 备用客户端成功：' + formatPlayerDiagnostic(diag));
-        return { response: alt, metaResponse: alt, diagnostics: diagnostics, error: null };
+        if (!wantResolve) {
+          alt.__clientDiagnostics = diagnostics;
+          hostLog('player 备用客户端成功：' + formatPlayerDiagnostic(diag));
+          return { response: alt, metaResponse: alt, resolved: null, diagnostics: diagnostics, error: null };
+        }
+        const altResolved = await tryResolveStreamResponse(alt, vid, resolveBr);
+        if (altResolved.ok) {
+          alt.__clientDiagnostics = diagnostics;
+          alt.__resolved = altResolved;
+          hostLog('player 备用客户端取流成功：' + formatPlayerDiagnostic(diag));
+          return { response: alt, metaResponse: alt, resolved: altResolved, diagnostics: diagnostics, error: null };
+        }
+        const altResolveErr = altResolved.error;
+        hostLog('player 备用客户端取流失败：' + formatPlayerDiagnostic(diag) + ' error=' + shortMsg(altResolveErr));
+        if (isHardPlayerRestriction(altResolveErr)) {
+          return { response: null, metaResponse: metaResponse, resolved: null, diagnostics: diagnostics, error: altResolveErr };
+        }
+        if (!bestAltErr || (bestAltErr.ytTag === 'no_stream' && altResolveErr.ytTag !== 'no_stream')) bestAltErr = altResolveErr;
+        continue;
       }
       if (!metaResponse && playerResponseOk(alt) && asMap(alt.videoDetails).videoId) metaResponse = alt;
       const altErr = mapPlayabilityError(alt) || yerr(
@@ -2745,7 +2776,13 @@ function pickHlsAudioUrl(masterText, masterUrl) {
 async function resolveStreamForId(id, br) {
   const rawId = rawFor(id, 'v');
   if (!rawId) throw yerr('曲目 ID 已失效（ID ' + id + '），请重新搜索或刷新列表', 'stale');
-  const res = await fetchPlayerResponse(rawId);
+  const out = await fetchPlayerResponseEx(rawId, br);
+  if (out.response && out.resolved && out.resolved.ok) {
+    return { url: out.resolved.url, headers: out.resolved.headers };
+  }
+  throw out.error || yerr('该歌曲暂时无法播放（可能受版权、会员、地区限制或已下架）', 'unavailable');
+}
+async function tryResolveStreamResponse(res, rawId, br) {
   const playErr = mapPlayabilityError(res);
   if (playErr) throw playErr;
   const sh = (res && res.__streamHeaders) ? res.__streamHeaders : streamHeaders();
@@ -2784,7 +2821,7 @@ async function resolveStreamForId(id, br) {
       direct = await tryDirect(formats, 'nsig');
     }
   }
-  if (direct.ok) return { url: direct.url, headers: sh };
+  if (direct.ok) return { ok: true, url: direct.url, headers: sh };
   // 直链不可用（例如需要 GVS PO Token 或直链被限制）时回退 HLS 音频流。
   const hlsUrl = fixUrl(sd.hlsManifestUrl || '');
   let hlsErr = '';
@@ -2804,30 +2841,30 @@ async function resolveStreamForId(id, br) {
       } else {
         hostLog('stream.resolve HLS 主清单成功：host=' + hlsHost + ' http=' + master.status);
       }
-      return { url: finalUrl, headers: sh };
+      return { ok: true, url: finalUrl, headers: sh };
     }
     hlsErr = master.reason + '（host=' + hlsHost + '）';
     hostLog('stream.resolve HLS 清单获取失败：host=' + hlsHost + ' http=' + master.status + ' reason=' + master.reason);
   }
   if (collected.sawDrm && !formats.length) {
-    throw yerr('该歌曲受 DRM 保护，无法获取可播放的音频流', 'drm');
+    return { ok: false, error: yerr('该歌曲受 DRM 保护，无法获取可播放的音频流', 'drm') };
   }
   if (!formats.length && !hlsUrl) {
     const diags = res && res.__clientDiagnostics ? formatPlayerDiagnostics(res.__clientDiagnostics) : '';
-    throw yerr('该歌曲未返回可播放的音频流：streamingData 无音频格式且无 hlsManifestUrl'
-      + (diags ? '（客户端诊断：' + diags + '）' : ''), 'no_stream');
+    return { ok: false, error: yerr('该歌曲未返回可播放的音频流：streamingData 无音频格式且无 hlsManifestUrl'
+      + (diags ? '（客户端诊断：' + diags + '）' : ''), 'no_stream') };
   }
   if (formats.length) {
     const detail = probeErrors.slice(0, 3).join('；');
-    throw yerr('无法获取可播放的音频地址：音频直链校验失败（' + (detail || '无可用直链')
+    return { ok: false, error: yerr('无法获取可播放的音频地址：音频直链校验失败（' + (detail || '无可用直链')
       + '）' + (hlsUrl
         ? ('，且 HLS 音频清单获取失败：' + (hlsErr || '未知原因'))
-        : '，且未返回 HLS 音频清单'), 'no_stream');
+        : '，且未返回 HLS 音频清单'), 'no_stream') };
   }
   if (hlsUrl && hlsErr) {
-    throw yerr('无法获取可播放的音频地址：HLS 音频清单获取失败（' + hlsErr + '）', 'no_stream');
+    return { ok: false, error: yerr('无法获取可播放的音频地址：HLS 音频清单获取失败（' + hlsErr + '）', 'no_stream') };
   }
-  throw yerr('未能解析到可播放的音频流（streamingData 无音频格式且无可用 HLS 清单），请稍后重试', 'no_stream');
+  return { ok: false, error: yerr('未能解析到可播放的音频流（streamingData 无音频格式且无可用 HLS 清单），请稍后重试', 'no_stream') };
 }
 
 // ---------------- 歌词 ----------------
@@ -3389,7 +3426,7 @@ async function fetchPlaylistRawDetail(rawInput, maxTracks) {
   const res = await ytApi('browse', { browseId: browseId });
   const header = parsePlaylistHeader(res);
   const parsed = tracksFromTrackShelves(res, {
-    albumName: header.name || '',
+    albumName: '',
   });
   const tracks = [];
   const seenVid = {};
@@ -3410,7 +3447,7 @@ async function fetchPlaylistRawDetail(rawInput, maxTracks) {
     const payload = extractContinuationPayload(res2);
     const pageTracks = [];
     for (let i = 0; i < payload.items.length; i++) {
-      const t = rawTrackFromShelfItem(payload.items[i], { albumName: header.name || '' });
+      const t = rawTrackFromShelfItem(payload.items[i], { albumName: '' });
       if (t) pageTracks.push(t);
     }
     const before = tracks.length;
@@ -3591,7 +3628,7 @@ async function artistDetail(id) {
     const sub = findFirstObject(res, ['musicImmersiveHeaderRenderer', 'musicResponsiveHeaderRenderer'], 14);
     if (sub) name = clean(txt(sub.title));
   }
-  if (!name) name = '未知艺人';
+  const hasArtistHeader = !!name;
   let avatar = thumbFrom(header);
   if (!avatar) {
     const alt = findFirstObject(res, ['musicVisualHeaderRenderer'], 14);
@@ -3628,6 +3665,10 @@ async function artistDetail(id) {
       rawHot.push(t);
     }
   }
+  if (!hasArtistHeader && !rawHot.length && !songsBrowseId) {
+    throw yerr('未找到该艺人（可能已下架或当前地区不可用）', 'not_found');
+  }
+  if (!name) name = '未知艺人';
   const rawArtist = {
     channelId: raw,
     name: name.slice(0, 200),
@@ -3708,7 +3749,9 @@ async function artistSongs(id, offset, limit) {
         hasMore: hasMore,
       };
     } catch (e) {
-      hostLog('artist.songs 歌曲列表获取失败，回退热门歌曲：' + shortMsg(e));
+      hostLog('artist.songs 歌曲列表获取失败：' + shortMsg(e));
+      if (e && e.authInvalid) throw e;
+      throw yerr('艺人歌曲列表加载失败，请稍后重试：' + shortMsg(e), (e && e.ytTag) || 'parse');
     }
   }
   const hot = asList(info && info.hotSongs);
@@ -3809,7 +3852,7 @@ async function albumDetail(id) {
   };
 }
 
-// ---------------- 评论（只读，不声明 comment 能力） ----------------
+// ---------------- 评论（只读浏览） ----------------
 const commentCache = {};
 function commentUserId(channelId, name) {
   const n = hash52(toStr(channelId || '') + '|' + toStr(name || ''));
@@ -3829,11 +3872,11 @@ function dtoCommentFromEntity(payload) {
   const contentObj = asMap(props.content);
   let content = cleanLines(toStr(contentObj.content !== undefined ? contentObj.content : contentObj.text));
   if (!content) content = cleanLines(txt(contentObj));
-  const author = asMap(props.author);
+  const author = asMap(p.author || props.author);
   const authorName = clean(author.displayName || author.name || '匿名用户') || '匿名用户';
   const avatar = fixImage(author.avatarThumbnailUrl || '');
   const channelId = toStr(author.channelId || '');
-  const toolbar = asMap(props.toolbar);
+  const toolbar = asMap(p.toolbar || props.toolbar);
   const likeCount = parseCountMaybe(toolbar.likeCountNotliked !== undefined
     ? toolbar.likeCountNotliked : (toolbar.likeCountLiked !== undefined ? toolbar.likeCountLiked : toolbar.likeCount));
   return {
@@ -3995,6 +4038,10 @@ async function commentsGet(id, offset, limit) {
       let initialData = null;
       const m = html.match(/ytInitialData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/);
       if (m) initialData = parseJsonSafe(m[1]);
+      if (!initialData) {
+        hostLog('comments.get 页面解析失败 id=' + id + '：未找到可解析的 ytInitialData');
+        throw yerr('评论页面解析失败，请稍后重试', 'parse');
+      }
       const apiKey = matchFirst(html, /"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/);
       const clientVersion = matchFirst(html, /"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"/) || fallbackClientVersion();
       cache.apiKey = apiKey;
@@ -4053,17 +4100,17 @@ async function commentsGet(id, offset, limit) {
       pages++;
     }
   } catch (e) {
-    if (e && (e.ytTag === 'network' || e.ytTag === 'server' || e.ytTag === 'rate' || e.ytTag === 'http')) {
-      hostLog('comments.get 失败 id=' + id + '：' + shortMsg(e));
-      throw e;
-    }
-    hostLog('comments.get 解析失败 id=' + id + '：' + shortMsg(e));
-    return { hot: [], items: [], total: 0 };
+    hostLog('comments.get 失败 id=' + id + '：' + shortMsg(e));
+    if (e && (e.authInvalid || e.ytTag === 'network' || e.ytTag === 'server' || e.ytTag === 'rate' || e.ytTag === 'http' || e.ytTag === 'parse' || e.ytTag === 'host')) throw e;
+    throw yerr('评论加载失败，请稍后重试：' + shortMsg(e), 'parse');
   }
   const slice = cache.items.slice(off, off + lim);
   const hasMore = !cache.done && !!cache.token;
   const total = hasMore ? Math.max(cache.items.length, off + slice.length + lim) : cache.items.length;
-  return { hot: [], items: slice, total: total };
+  const hot = cache.items.slice().sort(function (a, b) {
+    return toInt(b.likedCount, 0) - toInt(a.likedCount, 0);
+  }).slice(0, 5);
+  return { hot: hot, items: slice, total: total };
 }
 
 // ---------------- 账号登录 ----------------
@@ -4277,8 +4324,7 @@ function parseHistoryTracks(response, limit) {
 }
 async function fetchRecentHistory(limit) {
   if (!hasCookieCredential()) {
-    hostLog('user.detail 最近在听为空：未登录');
-    return [];
+    throw yerr('请先使用 Cookie 登录 YouTube Music 后查看最近在听。' + cookieHelpText(), 'auth');
   }
   const res = await ytApi('browse', { browseId: 'FEmusic_history' });
   const notifier = findFirstObject(res, ['musicNotifierShelfRenderer'], 12);
@@ -4286,27 +4332,39 @@ async function fetchRecentHistory(limit) {
     const note = clean(txt(notifier.title)).slice(0, 120);
     if (note) hostLog('user.detail 最近在听提示：' + note);
   }
-  const songs = parseHistoryTracks(res, limit || HISTORY_LIMIT);
-  if (!songs.length) hostLog('user.detail 最近在听为空：没有记录');
-  else hostLog('user.detail 最近在听加载成功：' + songs.length + ' 首');
-  return songs;
+  const rawTracks = collectHistoryRawTracks(res, limit || HISTORY_LIMIT);
+  const songs = dtoTracks(rawTracks);
+  if (songs.length) {
+    hostLog('user.detail 最近在听加载成功：' + songs.length + ' 首');
+    return songs;
+  }
+  if (rawTracks.length) {
+    hostLog('user.detail 最近在听接口返回 ' + rawTracks.length + ' 个曲目节点但无法映射为 DTO');
+    throw yerr('最近在听返回的曲目数据无法解析，请稍后重试', 'parse');
+  }
+  const emptyText = libraryEmptyText(res);
+  const knownList = findFirstObject(res, ['musicShelfRenderer', 'musicPlaylistShelfRenderer', 'gridRenderer'], 20);
+  if (emptyText || isLibraryEmptyShell(res) || knownList) {
+    hostLog('user.detail 最近在听为空：' + (emptyText || '接口明确返回空列表').slice(0, 120));
+    return [];
+  }
+  hostLog('user.detail 最近在听接口未返回可识别的曲目或空状态数据');
+  throw yerr('最近在听接口返回异常，请稍后重试', 'parse');
 }
 async function userDetail(params) {
   const p = asMap(params);
   const requestedUid = toInt(p.uid !== undefined ? p.uid : p.userId, 0);
   if (!hasCookieCredential()) {
-    hostLog('user.detail 未登录，返回空资料');
-    return emptyUserInfo();
+    throw yerr('请先使用 Cookie 登录 YouTube Music 后查看账号信息。' + cookieHelpText(), 'auth');
   }
   const acc = await authAccount();
   if (!acc || !acc.loggedIn) {
-    hostLog('user.detail 登录状态已失效或 Cookie 已过期，已按认证逻辑清理本地凭证，请重新登录');
-    return emptyUserInfo();
+    hostLog('user.detail 登录状态已失效或 Cookie 已过期，未返回空资料占位，请重新登录');
+    throw yerr('登录状态已失效，请重新登录 YouTube Music 后查看账号信息。' + cookieHelpText(), 'auth');
   }
   const uid = toInt(acc.userId, 0);
   if (requestedUid > 0 && requestedUid !== uid) {
-    hostLog('user.detail 仅支持当前登录账号，其他用户资料返回空结构');
-    return emptyUserInfo();
+    throw yerr('YouTube Music 插件仅支持查看当前登录账号的资料，暂不支持查看其他用户资料', 'unsupported');
   }
   let recentSongs = [];
   try {
@@ -4318,19 +4376,23 @@ async function userDetail(params) {
       clearSessionCaches();
       saveState();
       hostLog('user.detail 历史记录检测到 Cookie 已失效，已清理本地凭证，请重新登录');
-    } else {
-      hostLog('user.detail 最近在听接口失败，返回空列表：' + shortMsg(e));
+      throw yerr('登录状态已失效，请重新登录 YouTube Music 后查看最近在听。' + cookieHelpText(), 'auth');
     }
-    recentSongs = [];
+    hostLog('user.detail 最近在听接口失败：' + shortMsg(e));
+    throw yerr('最近在听加载失败，请稍后重试：' + shortMsg(e), (e && e.ytTag) || 'network');
   }
   return dtoUserInfoFromAccount(acc, recentSongs);
 }
-function userLevel() {
+async function userLevel() {
   if (!hasCookieCredential()) {
-    hostLog('user.level 未登录，返回空等级');
-  } else {
-    hostLog('user.level YouTube Music 没有等级体系，返回 level=0 progress=0 listenSongs=0');
+    throw yerr('请先使用 Cookie 登录 YouTube Music 后查看等级信息。' + cookieHelpText(), 'auth');
   }
+  const acc = await authAccount();
+  if (!acc || !acc.loggedIn) {
+    hostLog('user.level 登录状态已失效或 Cookie 已过期，未返回空等级占位，请重新登录');
+    throw yerr('登录状态已失效，请重新登录 YouTube Music 后查看等级信息。' + cookieHelpText(), 'auth');
+  }
+  hostLog('user.level YouTube Music 没有等级体系，返回 level=0 progress=0 listenSongs=0');
   return { level: 0, progress: 0, listenSongs: 0, nextPlayCount: 0 };
 }
 function socialUnsupported(field) {
@@ -4454,19 +4516,29 @@ async function fetchLibraryCollection(kind, params) {
     try {
       pageRes = await ytApi('browse', { continuation: token });
     } catch (e) {
-      if (e && (e.authInvalid || e.ytTag === 'network' || e.ytTag === 'server' || e.ytTag === 'rate')) throw e;
       hostLog('user.subscribed' + (kind === 'albums' ? 'Albums' : 'Artists') + ' 分页失败：' + shortMsg(e));
-      break;
+      if (e && e.authInvalid) throw e;
+      throw yerr('YouTube Music 读取当前账号' + label + '分页失败，请稍后重试：' + shortMsg(e), (e && e.ytTag) || 'network');
     }
     const cp = extractContinuationPayload(pageRes);
     const pageItems = asList(cp.items);
     const page = collectFromContents(pageItems);
     token = cp.token || page.token;
-    if (!page.rawCount) break;
-    if (page.recognized === 0) {
-      hostLog('user.subscribed' + (kind === 'albums' ? 'Albums' : 'Artists') + ' 分页节点无法识别，已停止翻页');
+    if (page.rawCount > 0 && page.recognized === 0) {
+      hostLog('user.subscribed' + (kind === 'albums' ? 'Albums' : 'Artists') + ' 分页节点无法识别');
+      throw yerr('YouTube Music 读取当前账号' + label + '分页失败：接口返回的节点无法识别，请稍后重试', 'parse');
+    }
+    if (!page.rawCount) {
+      if (token) {
+        hostLog('user.subscribed' + (kind === 'albums' ? 'Albums' : 'Artists') + ' 分页返回空页但仍有续页标记');
+        throw yerr('YouTube Music 读取当前账号' + label + '分页异常（后续页为空），请稍后重试', 'parse');
+      }
       break;
     }
+  }
+  if (token && collected.length < offset + maxLimit) {
+    hostLog('user.subscribed' + (kind === 'albums' ? 'Albums' : 'Artists') + ' 分页未完成：已收集=' + collected.length + ' 目标=' + (offset + maxLimit));
+    throw yerr('YouTube Music 读取当前账号' + label + '分页未完成（数据未加载完整），请稍后重试', 'parse');
   }
   const dtoList = [];
   for (let i = 0; i < collected.length; i++) {
@@ -4514,9 +4586,11 @@ async function dispatchInner(method, params) {
     case 'search.playlists':
       return await searchPlaylists(s('keyword', s('q')), i('offset'), i('limit', 30));
     case 'search.users':
+      throw yerr('YouTube Music 不支持按用户搜索，当前插件未开放用户搜索（可搜索歌曲、歌手、专辑、歌单）', 'unsupported');
     case 'search.podcastShows':
+      throw yerr('YouTube Music 插件未声明播客能力，不支持搜索播客节目', 'unsupported');
     case 'search.mvs':
-      return { items: [], total: 0, hasMore: false };
+      throw yerr('YouTube Music 插件未声明 MV 能力，不支持搜索 MV', 'unsupported');
     case 'track.detail': {
       const ids = parseIdList(p.ids !== undefined ? p.ids : p.id);
       if (!ids.length) throw yerr('缺少曲目 ID，无法获取歌曲详情', 'input');
@@ -4603,7 +4677,7 @@ async function dispatchInner(method, params) {
     case 'user.detail':
       return await userDetail(p);
     case 'user.level':
-      return userLevel();
+      return await userLevel();
     case 'user.follows':
     case 'user.followers':
     case 'user.events':
@@ -4630,6 +4704,15 @@ async function dispatchInner(method, params) {
     case 'auth.sms.send':
     case 'auth.login.sms':
       throw yerr('YouTube Music 不支持扫码、手机号、密码或短信验证码登录，登录只保留 Cookie 方式，请使用 Cookie 登录。' + cookieHelpText(), 'unsupported');
+    case 'track.wiki':
+      throw yerr('YouTube Music 插件暂不支持歌曲百科信息', 'unsupported');
+    case 'mv.detail':
+      throw yerr('YouTube Music 插件未声明 MV 能力，不支持 MV 视频播放', 'unsupported');
+    case 'podcast.recommend':
+    case 'podcast.episodes':
+    case 'podcast.subscribed':
+    case 'podcast.recentVoices':
+      throw yerr('YouTube Music 插件未声明播客能力，不支持播客内容', 'unsupported');
   }
   const e = new Error('method not found: ' + m);
   e.code = -32601;
