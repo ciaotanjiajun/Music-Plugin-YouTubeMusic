@@ -1,22 +1,22 @@
 /**
  * @id ytmusic
  * @name YouTube Music
- * @version 2026.12.24
+ * @version 2026.12.24.3
  * @author ciaotanjiajun
  * @description YouTube Music 在线源
- * @capabilities search,track,stream,lyric,playlist,playlist.readonly,comment,comment.readonly,recommend,chart,artist,album,auth,auth.cookie
+ * @capabilities search,track,stream,lyric,playlist,playlist.readonly,comment,comment.readonly,recommend,chart,artist,album,user,auth,auth.cookie
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js
  */
 
 // 插件版本号单一来源：头部 @version 与 handshake 返回值均从这里读取。
 // 正式版 YYYY.MM.DD（普通 GitHub Release）；测试版 YYYY.MM.DD.N（Pre-release）。
-const PLUGIN_VERSION = '2026.12.24';
+const PLUGIN_VERSION = '2026.12.24.3';
 const PROTOCOL_VERSION = 1;
 const CAPABILITIES = [
   'search', 'track', 'stream', 'lyric',
   'playlist', 'playlist.readonly',
   'comment', 'comment.readonly',
-  'recommend', 'chart', 'artist', 'album',
+  'recommend', 'chart', 'artist', 'album', 'user',
   'auth', 'auth.cookie',
 ];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -4190,6 +4190,155 @@ function authLogout() {
   return { ok: true };
 }
 
+// ---------------- 账号资料与最近在听 ----------------
+const HISTORY_LIMIT = 30;
+function emptyUserInfo() {
+  return {
+    userId: 0,
+    nickname: '',
+    avatarUrl: '',
+    signature: '',
+    follows: 0,
+    followeds: 0,
+    eventCount: 0,
+    listenSongs: 0,
+    birthdayMs: 0,
+    province: 0,
+    city: 0,
+    recentSongs: [],
+  };
+}
+function dtoUserInfoFromAccount(acc, recentSongs) {
+  const a = asMap(acc);
+  if (!a.loggedIn) return emptyUserInfo();
+  return {
+    userId: toInt(a.userId, 0),
+    nickname: toStr(a.nickname, ''),
+    avatarUrl: toStr(a.avatarUrl, ''),
+    signature: toStr(a.signature, ''),
+    follows: toInt(a.follows, 0),
+    followeds: toInt(a.followeds, 0),
+    eventCount: toInt(a.eventCount, 0),
+    listenSongs: toInt(a.listenSongs, 0),
+    birthdayMs: toInt(a.birthdayMs, 0),
+    province: toInt(a.province, 0),
+    city: toInt(a.city, 0),
+    recentSongs: asList(recentSongs),
+  };
+}
+function collectHistoryRawTracks(response, limit) {
+  const max = Math.max(1, Math.min(HISTORY_LIMIT, toInt(limit, HISTORY_LIMIT)));
+  const out = [];
+  const seen = {};
+  function push(raw) {
+    if (!raw || !raw.videoId || seen[raw.videoId] || out.length >= max) return;
+    seen[raw.videoId] = true;
+    out.push(raw);
+  }
+  function walk(node, depth) {
+    if (!node || typeof node !== 'object' || depth > 30 || out.length >= max) return;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length && out.length < max; i++) walk(node[i], depth + 1);
+      return;
+    }
+    const d = asMap(node);
+    if (d.musicResponsiveListItemRenderer) {
+      push(rawTrackFromMRLIR(asMap(d.musicResponsiveListItemRenderer), {}));
+      return;
+    }
+    if (d.musicMultiRowListItemRenderer) {
+      push(rawTrackFromShelfItem({ musicMultiRowListItemRenderer: d.musicMultiRowListItemRenderer }, {}));
+      return;
+    }
+    if (d.musicTwoRowItemRenderer) {
+      push(rawTrackFromTwoRow(asMap(d.musicTwoRowItemRenderer), {}));
+      return;
+    }
+    if (d.playlistPanelVideoRenderer) {
+      push(parsePlaylistPanelEntry({ playlistPanelVideoRenderer: d.playlistPanelVideoRenderer }));
+      return;
+    }
+    if (d.playlistPanelVideoWrapperRenderer) {
+      const wrapped = parsePlaylistPanelEntry(d);
+      if (wrapped) {
+        push(wrapped);
+        return;
+      }
+    }
+    for (const k in d) {
+      if (!Object.prototype.hasOwnProperty.call(d, k)) continue;
+      const v = d[k];
+      if (v && typeof v === 'object') {
+        walk(v, depth + 1);
+        if (out.length >= max) return;
+      }
+    }
+  }
+  walk(response, 0);
+  return out.slice(0, max);
+}
+function parseHistoryTracks(response, limit) {
+  return dtoTracks(collectHistoryRawTracks(response, limit));
+}
+async function fetchRecentHistory(limit) {
+  if (!hasCookieCredential()) {
+    hostLog('user.detail 最近在听为空：未登录');
+    return [];
+  }
+  const res = await ytApi('browse', { browseId: 'FEmusic_history' });
+  const notifier = findFirstObject(res, ['musicNotifierShelfRenderer'], 12);
+  if (notifier) {
+    const note = clean(txt(notifier.title)).slice(0, 120);
+    if (note) hostLog('user.detail 最近在听提示：' + note);
+  }
+  const songs = parseHistoryTracks(res, limit || HISTORY_LIMIT);
+  if (!songs.length) hostLog('user.detail 最近在听为空：没有记录');
+  else hostLog('user.detail 最近在听加载成功：' + songs.length + ' 首');
+  return songs;
+}
+async function userDetail(params) {
+  const p = asMap(params);
+  const requestedUid = toInt(p.uid !== undefined ? p.uid : p.userId, 0);
+  if (!hasCookieCredential()) {
+    hostLog('user.detail 未登录，返回空资料');
+    return emptyUserInfo();
+  }
+  const acc = await authAccount();
+  if (!acc || !acc.loggedIn) {
+    hostLog('user.detail 登录状态已失效或 Cookie 已过期，已按认证逻辑清理本地凭证，请重新登录');
+    return emptyUserInfo();
+  }
+  const uid = toInt(acc.userId, 0);
+  if (requestedUid > 0 && requestedUid !== uid) {
+    hostLog('user.detail 仅支持当前登录账号，其他用户资料返回空结构');
+    return emptyUserInfo();
+  }
+  let recentSongs = [];
+  try {
+    recentSongs = await fetchRecentHistory(HISTORY_LIMIT);
+  } catch (e) {
+    if (e && e.authInvalid) {
+      state.cookie = '';
+      dirty = true;
+      clearSessionCaches();
+      saveState();
+      hostLog('user.detail 历史记录检测到 Cookie 已失效，已清理本地凭证，请重新登录');
+    } else {
+      hostLog('user.detail 最近在听接口失败，返回空列表：' + shortMsg(e));
+    }
+    recentSongs = [];
+  }
+  return dtoUserInfoFromAccount(acc, recentSongs);
+}
+function userLevel() {
+  if (!hasCookieCredential()) {
+    hostLog('user.level 未登录，返回空等级');
+  } else {
+    hostLog('user.level YouTube Music 没有等级体系，返回 level=0 progress=0 listenSongs=0');
+  }
+  return { level: 0, progress: 0, listenSongs: 0, nextPlayCount: 0 };
+}
+
 // ---------------- 方法分发 ----------------
 async function dispatchInner(method, params) {
   const m = toStr(method);
@@ -4306,6 +4455,10 @@ async function dispatchInner(method, params) {
     }
     case 'auth.account':
       return await authAccount();
+    case 'user.detail':
+      return await userDetail(p);
+    case 'user.level':
+      return userLevel();
     case 'auth.login.cookie':
       return await authLoginCookie(s('cookie', s('raw', s('value'))));
     case 'auth.cookie.help':
