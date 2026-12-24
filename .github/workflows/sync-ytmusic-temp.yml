@@ -22,11 +22,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p tests .github/release-notes
-          curl -fsSL 'https://aka.doubaocdn.com/s/ok3jq8MvYW' -o plugins/ytmusic/plugin.js
-          curl -fsSL 'https://aka.doubaocdn.com/s/jtP92F5DVf' -o tests/ytmusic_regression_test.js
-          curl -fsSL 'https://aka.doubaocdn.com/s/X3Iv6kYQ0p' -o .github/release-notes/2026.12.24.5.md
-          ls -l plugins/ytmusic/plugin.js tests/ytmusic_regression_test.js .github/release-notes/2026.12.24.5.md
+          fetch_tmp() {
+            local page_url="$1" out="$2"
+            local page link
+            page=$(curl -fsSL --max-time 40 -A 'Mozilla/5.0' "$page_url")
+            link=$(printf '%s' "$page" | grep -oE 'https://tmpfiles\.org/dl/[^"]+' | head -n 1)
+            test -n "$link"
+            curl -fsSL --max-time 60 -A 'Mozilla/5.0' "$link" -o "$out"
+          }
+          mkdir -p tests
+          fetch_tmp 'https://tmpfiles.org/wRAnmpm6Plw2/plugin.js' plugins/ytmusic/plugin.js
+          fetch_tmp 'https://tmpfiles.org/wtAGmJmbPpiG/ytmusic_regression_test.js' tests/ytmusic_regression_test.js
+          echo '61ea134d220d37dbc5aea78701fe9087c913058b7da37ff94ca2eaf7bfa5f1ba  plugins/ytmusic/plugin.js' | sha256sum -c -
+          echo '4fe521f8bdb10f5eecfeb818f5a99d0c70529453dde22e72007943a1b8e94e35  tests/ytmusic_regression_test.js' | sha256sum -c -
+          ls -l plugins/ytmusic/plugin.js tests/ytmusic_regression_test.js
 
       - name: Commit files
         shell: bash
@@ -38,6 +47,6 @@ jobs:
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add plugins/ytmusic/plugin.js tests/ytmusic_regression_test.js .github/release-notes/2026.12.24.5.md
+          git add plugins/ytmusic/plugin.js tests/ytmusic_regression_test.js
           git commit -m 'fix(ytmusic): full function audit fixes and regression tests [skip ci]'
           git push origin HEAD:main
