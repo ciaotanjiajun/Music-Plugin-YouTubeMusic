@@ -1,0 +1,38 @@
+name: Bootstrap ytmusic user profile plugin
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/bootstrap-ytmusic-user.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Fetch plugin from CDN and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL 'https://aka.doubaocdn.com/s/oA7lhcvUZS' -o plugins/ytmusic/plugin.js
+          echo '3f90090cb9acb2549104970e71350e7abdbacfd41558466bca79ad8362dfd604  plugins/ytmusic/plugin.js' | sha256sum -c -
+          node --check plugins/ytmusic/plugin.js
+          grep -q '^ \* @version 2026.12.24.3$' plugins/ytmusic/plugin.js
+          grep -q "const PLUGIN_VERSION = '2026.12.24.3';" plugins/ytmusic/plugin.js
+      - name: Commit and push
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add plugins/ytmusic/plugin.js
+          if git diff --cached --quiet; then
+            echo 'no changes'
+          else
+            git commit -m 'feat(ytmusic): add user profile and recent history [skip ci]'
+            git push origin HEAD:main
+          fi
