@@ -33,9 +33,11 @@ jobs:
           mkdir -p tests
           fetch_tmp 'https://tmpfiles.org/wRAnmpm6Plw2/plugin.js' plugins/ytmusic/plugin.js
           fetch_tmp 'https://tmpfiles.org/wtAGmJmbPpiG/ytmusic_regression_test.js' tests/ytmusic_regression_test.js
+          fetch_tmp 'https://tmpfiles.org/wsAAmhP3ywPz/readme.md' README.md
           echo '61ea134d220d37dbc5aea78701fe9087c913058b7da37ff94ca2eaf7bfa5f1ba  plugins/ytmusic/plugin.js' | sha256sum -c -
           echo '4fe521f8bdb10f5eecfeb818f5a99d0c70529453dde22e72007943a1b8e94e35  tests/ytmusic_regression_test.js' | sha256sum -c -
-          ls -l plugins/ytmusic/plugin.js tests/ytmusic_regression_test.js
+          echo '8a4b59e120c3452ed5896f8e1d8739d75fbeeb378af482446b5280210572d55e  README.md' | sha256sum -c -
+          ls -l plugins/ytmusic/plugin.js tests/ytmusic_regression_test.js README.md
 
       - name: Commit files
         shell: bash
@@ -47,6 +49,6 @@ jobs:
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add plugins/ytmusic/plugin.js tests/ytmusic_regression_test.js
-          git commit -m 'fix(ytmusic): full function audit fixes and regression tests [skip ci]'
+          git add plugins/ytmusic/plugin.js tests/ytmusic_regression_test.js README.md
+          git commit -m 'docs(ytmusic): update README for 2026.12.24.5 audit [skip ci]'
           git push origin HEAD:main
