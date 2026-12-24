@@ -1,7 +1,7 @@
 /**
  * @id ytmusic
  * @name YouTube Music
- * @version 2026.12.24.3
+ * @version 2026.12.24.4
  * @author ciaotanjiajun
  * @description YouTube Music 在线源
  * @capabilities search,track,stream,lyric,playlist,playlist.readonly,comment,comment.readonly,recommend,chart,artist,album,user,auth,auth.cookie
@@ -10,7 +10,7 @@
 
 // 插件版本号单一来源：头部 @version 与 handshake 返回值均从这里读取。
 // 正式版 YYYY.MM.DD（普通 GitHub Release）；测试版 YYYY.MM.DD.N（Pre-release）。
-const PLUGIN_VERSION = '2026.12.24.3';
+const PLUGIN_VERSION = '2026.12.24.4';
 const PROTOCOL_VERSION = 1;
 const CAPABILITIES = [
   'search', 'track', 'stream', 'lyric',
@@ -4193,14 +4193,12 @@ function authLogout() {
 // ---------------- 账号资料与最近在听 ----------------
 const HISTORY_LIMIT = 30;
 function emptyUserInfo() {
+  // YouTube Music 不提供关注、粉丝、个人动态等社交图谱，社交计数字段不返回，避免把占位 0 当成真实数据。
   return {
     userId: 0,
     nickname: '',
     avatarUrl: '',
     signature: '',
-    follows: 0,
-    followeds: 0,
-    eventCount: 0,
     listenSongs: 0,
     birthdayMs: 0,
     province: 0,
@@ -4216,9 +4214,6 @@ function dtoUserInfoFromAccount(acc, recentSongs) {
     nickname: toStr(a.nickname, ''),
     avatarUrl: toStr(a.avatarUrl, ''),
     signature: toStr(a.signature, ''),
-    follows: toInt(a.follows, 0),
-    followeds: toInt(a.followeds, 0),
-    eventCount: toInt(a.eventCount, 0),
     listenSongs: toInt(a.listenSongs, 0),
     birthdayMs: toInt(a.birthdayMs, 0),
     province: toInt(a.province, 0),
@@ -4337,6 +4332,156 @@ function userLevel() {
     hostLog('user.level YouTube Music 没有等级体系，返回 level=0 progress=0 listenSongs=0');
   }
   return { level: 0, progress: 0, listenSongs: 0, nextPlayCount: 0 };
+}
+function socialUnsupported(field) {
+  return yerr('YouTube Music 不提供关注、粉丝或个人动态等社交数据（' + field + ' 不支持），当前插件不返回空列表占位', 'unsupported');
+}
+function rawLibraryArtistFromItem(item) {
+  const it = asMap(item);
+  if (it.musicResponsiveListItemRenderer) {
+    return rawArtistFromMRLIR(asMap(it.musicResponsiveListItemRenderer), '');
+  }
+  if (it.musicTwoRowItemRenderer) {
+    return rawArtistFromTwoRow(asMap(it.musicTwoRowItemRenderer));
+  }
+  return null;
+}
+function rawLibraryAlbumFromItem(item) {
+  const it = asMap(item);
+  if (it.musicTwoRowItemRenderer) {
+    const alb = rawAlbumFromTwoRow(asMap(it.musicTwoRowItemRenderer));
+    if (alb) return alb;
+  }
+  if (it.musicResponsiveListItemRenderer) {
+    const alb2 = rawAlbumFromMRLIR(asMap(it.musicResponsiveListItemRenderer));
+    if (alb2) return alb2;
+  }
+  const nested = asList(it.items);
+  for (let i = 0; i < nested.length; i++) {
+    const gi = asMap(nested[i]);
+    if (gi.musicTwoRowItemRenderer) {
+      const a = rawAlbumFromTwoRow(asMap(gi.musicTwoRowItemRenderer));
+      if (a) return a;
+    }
+    if (gi.musicResponsiveListItemRenderer) {
+      const b = rawAlbumFromMRLIR(asMap(gi.musicResponsiveListItemRenderer));
+      if (b) return b;
+    }
+  }
+  return null;
+}
+function libraryEmptyText(res) {
+  const r = asMap(res);
+  const notifier = findFirstObject(r, ['musicNotifierShelfRenderer', 'musicDescriptionShelfRenderer'], 14);
+  if (notifier) {
+    const t = clean(txt(notifier.title) || txt(notifier.subtitle) || txt(notifier.description) || '');
+    if (t) return t;
+  }
+  const msg = findFirstObject(r, ['messageRenderer'], 12);
+  if (msg) return clean(txt(msg.text) || txt(msg.description) || '');
+  return '';
+}
+function isLibraryEmptyShell(res) {
+  const r = asMap(res);
+  if (!findFirstObject(r, ['singleColumnBrowseResultsRenderer'], 8)) return false;
+  return !findFirstObject(r, [
+    'musicResponsiveListItemRenderer', 'musicTwoRowItemRenderer',
+    'gridRenderer', 'musicShelfRenderer',
+  ], 20);
+}
+async function fetchLibraryCollection(kind, params) {
+  const p = asMap(params);
+  const maxLimit = Math.max(1, Math.min(100, toInt(p.limit, 30)));
+  const offset = Math.max(0, toInt(p.offset, 0));
+  const label = kind === 'albums' ? '收藏的专辑' : '订阅的歌手或频道';
+  if (!hasCookieCredential()) {
+    throw yerr('请先使用 Cookie 登录 YouTube Music 后再查看' + label, 'auth');
+  }
+  const browseId = kind === 'albums' ? 'FEmusic_liked_albums' : 'FEmusic_library_corpus_artists';
+  const seen = {};
+  const collected = [];
+  function collectFromContents(contents) {
+    const list = asList(contents);
+    let rawCount = 0, recognized = 0, token = '';
+    for (let i = 0; i < list.length; i++) {
+      const c = asMap(list[i]);
+      if (c.continuationItemRenderer) {
+        if (!token) token = tokenFromNode(c, 0);
+        continue;
+      }
+      rawCount++;
+      const raw = kind === 'albums' ? rawLibraryAlbumFromItem(c) : rawLibraryArtistFromItem(c);
+      if (!raw) continue;
+      const key = kind === 'albums' ? raw.browseId : raw.channelId;
+      if (!key || seen[key]) continue;
+      seen[key] = true;
+      collected.push(raw);
+      recognized++;
+    }
+    return { rawCount: rawCount, recognized: recognized, token: token };
+  }
+  let res;
+  try {
+    res = await ytApi('browse', { browseId: browseId });
+  } catch (e) {
+    if (e && (e.authInvalid || e.ytTag === 'network' || e.ytTag === 'server' || e.ytTag === 'rate' || e.ytTag === 'forbidden')) throw e;
+    throw yerr('YouTube Music 暂不支持读取当前账号' + label + '：' + shortMsg(e), 'unsupported');
+  }
+  const shelfKey = kind === 'albums' ? ['gridRenderer', 'musicShelfRenderer'] : ['musicShelfRenderer', 'gridRenderer'];
+  const shelf = findFirstObject(asMap(res), shelfKey, 16);
+  if (!shelf) {
+    const emptyText = libraryEmptyText(res);
+    if (emptyText || isLibraryEmptyShell(res)) {
+      hostLog('user.subscribed' + (kind === 'albums' ? 'Albums' : 'Artists') + ' 返回空列表：' + (emptyText || '账号没有记录').slice(0, 120));
+      return [];
+    }
+    throw yerr('YouTube Music 暂不支持读取当前账号' + label + '：接口未返回可解析的列表数据，也没有明确空列表标记', 'unsupported');
+  }
+  const firstContents = kind === 'albums'
+    ? asList(shelf.items !== undefined ? shelf.items : shelf.contents)
+    : asList(shelf.contents !== undefined ? shelf.contents : shelf.items);
+  const first = collectFromContents(firstContents);
+  let token = first.token || continuationTokenOf(shelf);
+  if (first.rawCount > 0 && first.recognized === 0) {
+    throw yerr('YouTube Music 暂不支持读取当前账号' + label + '：接口返回的节点无法识别', 'unsupported');
+  }
+  let pages = 0;
+  const seenTokens = {};
+  while (token && !seenTokens[token] && collected.length < offset + maxLimit && pages < 10) {
+    seenTokens[token] = true;
+    pages++;
+    let pageRes;
+    try {
+      pageRes = await ytApi('browse', { continuation: token });
+    } catch (e) {
+      if (e && (e.authInvalid || e.ytTag === 'network' || e.ytTag === 'server' || e.ytTag === 'rate')) throw e;
+      hostLog('user.subscribed' + (kind === 'albums' ? 'Albums' : 'Artists') + ' 分页失败：' + shortMsg(e));
+      break;
+    }
+    const cp = extractContinuationPayload(pageRes);
+    const pageItems = asList(cp.items);
+    const page = collectFromContents(pageItems);
+    token = cp.token || page.token;
+    if (!page.rawCount) break;
+    if (page.recognized === 0) {
+      hostLog('user.subscribed' + (kind === 'albums' ? 'Albums' : 'Artists') + ' 分页节点无法识别，已停止翻页');
+      break;
+    }
+  }
+  const dtoList = [];
+  for (let i = 0; i < collected.length; i++) {
+    const dto = kind === 'albums' ? dtoAlbum(collected[i]) : dtoArtist(collected[i]);
+    if (dto) dtoList.push(dto);
+  }
+  const sliced = dtoList.slice(offset, offset + maxLimit);
+  hostLog('user.subscribed' + (kind === 'albums' ? 'Albums' : 'Artists') + ' 加载成功：' + sliced.length + ' 条');
+  return sliced;
+}
+async function userSubscribedArtists(params) {
+  return await fetchLibraryCollection('artists', params);
+}
+async function userSubscribedAlbums(params) {
+  return await fetchLibraryCollection('albums', params);
 }
 
 // ---------------- 方法分发 ----------------
@@ -4459,6 +4604,14 @@ async function dispatchInner(method, params) {
       return await userDetail(p);
     case 'user.level':
       return userLevel();
+    case 'user.follows':
+    case 'user.followers':
+    case 'user.events':
+      throw socialUnsupported(m);
+    case 'user.subscribedArtists':
+      return await userSubscribedArtists(p);
+    case 'user.subscribedAlbums':
+      return await userSubscribedAlbums(p);
     case 'auth.login.cookie':
       return await authLoginCookie(s('cookie', s('raw', s('value'))));
     case 'auth.cookie.help':
