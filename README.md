@@ -49,7 +49,7 @@
 
 - 当前源码：[`plugins/ytmusic/plugin.js`](plugins/ytmusic/plugin.js)，`@capabilities`：`search, track, stream, lyric, playlist, playlist.readonly, comment, comment.readonly, recommend, chart, artist, album, user, auth, auth.cookie`。
 - 只声明真实已实现的能力：`playlist` / `comment` 以及显式的 `playlist.readonly` / `comment.readonly` 只读标记已写入 `@capabilities`，让宿主正确显示歌单 / 评论入口；`user` 对应已实现的 `user.detail` / `user.level` / `user.subscribedArtists` / `user.subscribedAlbums`，不追加未实现的 `user.follows` / `user.followers` / `user.events`；`*.readonly` 是只读声明标记，主程序当前版本按基础能力名（`playlist` / `comment`）显示入口，写操作由插件抛出明确的只读错误。未声明 `recommend.daily`、`recommend.public` 与 `fm`，发现页不展示每日推荐与私人 FM；未实现 MV、播客、扫码 / 设备码 / 短信登录、账号歌单 / 收藏歌曲读取与评论发布，因此未声明 `mv` / `podcast` / `auth.qr` 等能力；`recommend.fm` / `fm.trash` 也返回明确的不支持说明，而不是 `method not found`。
-- 插件分正式版 | 测试版双通道，随宿主「设置 → 更新渠道」切换；稳定版只接收正式版本，测试版可额外接收测试版更新。
+- 发布类型只由 tag 与 GitHub Release 的 Pre-release 标记区分。
 
 ## 安装
 
@@ -57,7 +57,7 @@
 - 手动安装地址：<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js>
 - 也可以在播放器插件页「＋」里「从地址导入」或「从文件导入」该 `.js`「Android 走 SAF」。
 - 安装后落盘在宿主数据目录 `<数据根>/plugins/ytmusic/`「`plugin.js` | `manifest.json` | `state.json`」；Windows 与 Android 完全同构。
-- 当前已发布正式版 `2026.12.24`「tag `ytmusic-v2026.12.24`，Latest，资产 `ytmusic.js`，大小 `160000` 字节，SHA-256 `cf4949ffd2ba2ec7ded626a7dba325bd829c4db113bb66b93a41b983acb87edc`」：<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js>；最新验收测试版 `2026.12.24.4` 为 Pre-release「<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/tag/ytmusic-v2026.12.24.4>」，资产 `ytmusic.js`，大小 `171607` 字节，SHA-256 `636ff2595f1d83a76a2d8b1b690c1b7358c793e0d58ccdd11903e3a4173bc90e`，不占用 Latest 通道；更早的 `2026.12.24.3`、`2026.12.24.2` 与 `2026.12.24.1` 也保留为 Pre-release。
+- 当前发布记录：`2026.12.24`「tag `ytmusic-v2026.12.24`，Latest，普通 Release，资产 `ytmusic.js`，大小 `160000` 字节，SHA-256 `cf4949ffd2ba2ec7ded626a7dba325bd829c4db113bb66b93a41b983acb87edc`」：<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js>；`2026.12.24.4`「tag `ytmusic-v2026.12.24.4`，GitHub Pre-release，资产 `ytmusic.js`，大小 `171607` 字节，SHA-256 `636ff2595f1d83a76a2d8b1b690c1b7358c793e0d58ccdd11903e3a4173bc90e`」：<https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/tag/ytmusic-v2026.12.24.4>；更早的 `2026.12.24.3`、`2026.12.24.2` 与 `2026.12.24.1` 均为 GitHub Pre-release。
 
 ### Cookie 登录步骤（`ytmusic`）
 
@@ -80,23 +80,23 @@
 
 推送 `main` 后由 GitHub Actions 自动触发 `Publish YouTube Music plugin`：先跑真实联网自测「`selftest` job」，再校验头部元数据与 `node --check`，最后把 `plugins/ytmusic/plugin.js` 原样复制为 `ytmusic.js` 并发布 GitHub Release，同时把自测摘要写入 Release notes，便于验收留档。
 
-双通道口径与宿主一致：
+版本号与 GitHub Release 标记规则：
 
-- **正式版**：`@version` 为 `YYYY.MM.DD`，tag 为 `ytmusic-vYYYY.MM.DD`，发布为普通 Release 并标为 Latest，附 `ytmusic.js`；版本日期只能使用实际发布当天日期，一天最多一版，禁止使用未来日期。
-- **测试版**：`@version` 为 `YYYY.MM.DD.N`「日期固定为当天日期不递增，`N` 为当天递增且不复用的第 N 版」，tag 为 `ytmusic-vYYYY.MM.DD.N`，发布为 Pre-release，不影响 Latest，附 `ytmusic.js`；仅供手动下载与测试，不进入正式版在线更新通道。
-- 提交信息带 `[stable]` 标记时，允许把同版本号的测试版转为正式版发布。
+- 日期型版本：`@version` 为 `YYYY.MM.DD`，tag 为 `ytmusic-vYYYY.MM.DD`，发布为普通 Release 并标为 Latest，附 `ytmusic.js`；版本日期只能使用实际发布当天日期，一天最多一版，禁止使用未来日期。
+- 序号型版本：`@version` 为 `YYYY.MM.DD.N`「日期固定为当天日期不递增，`N` 为当天递增且不复用的第 N 版」，tag 为 `ytmusic-vYYYY.MM.DD.N`，发布为 GitHub Pre-release，不影响 Latest，附 `ytmusic.js`；仅供手动下载与自测，不进入 Latest 更新判断。
+- 提交信息带 `[stable]` 标记时，允许把同版本号的序号型版本改为普通 Release 发布。
 - 可选：在 `.github/release-notes/<version>.md` 补充版本说明，会自动附在发布记录末尾。
 
 版本号锁定规则：
 
 - 版本日期只取实际发布当天，不得预支未来日期；发布前必须核对 `@version`、`PLUGIN_VERSION`、Tag、README 与工作流注释中的版本日期一致且不晚于当天。
-- `2026.12.24` 是 2026-12-24 当天唯一正式版，今天不再发布第二个正式版；下一次正式版最早为 `2026.12.25`。
-- 测试版固定使用 `2026.12.24.N`，日期不能递增；`2026.12.24.1`、`2026.12.24.2`、`2026.12.24.3` 与 `2026.12.24.4` 已发布且不复用，下一版测试版固定使用 `2026.12.24.5`，Tag 为 `ytmusic-v2026.12.24.5`，发布为 Pre-release。
-- 本轮发布 `2026.12.24.4` 测试版用于社交假数据清理、订阅频道 / 收藏专辑映射验收，不提前发 `2026.12.25` 正式版，也不复用旧测试序号。
+- `2026.12.24` 是 2026-12-24 当天唯一 `YYYY.MM.DD` 版本，今天不再发布第二个同日期版本；下一次 `YYYY.MM.DD` 版本最早为 `2026.12.25`。
+- `2026.12.24.N` 序号型版本固定使用 `2026.12.24` 作为日期、不能递增；`2026.12.24.1`、`2026.12.24.2`、`2026.12.24.3` 与 `2026.12.24.4` 已发布且不复用，下一序号固定为 `2026.12.24.5`，Tag 为 `ytmusic-v2026.12.24.5`，GitHub Release 标记为 Pre-release。
+- `2026.12.24.4` 用于社交假数据清理、订阅频道 / 收藏专辑映射验收，不提前使用 `2026.12.25`，也不复用旧序号。
 
-当前发布状态：最新测试版 `2026.12.24.4`「Pre-release，tag `ytmusic-v2026.12.24.4`，资产 `ytmusic.js`，大小 `171607` 字节，SHA-256 `636ff2595f1d83a76a2d8b1b690c1b7358c793e0d58ccdd11903e3a4173bc90e`」包含 `user` 能力声明、`user.detail` 账号资料与 `FEmusic_history` 最近在听解析、`user.subscribedArtists` / `user.subscribedAlbums` 真实订阅与资料库映射、社交接口明确 `unsupported` 处理与相关自测；正式版 `2026.12.24`「tag `ytmusic-v2026.12.24`，Latest，普通 Release，资产 `ytmusic.js`，大小 `160000` 字节，SHA-256 `cf4949ffd2ba2ec7ded626a7dba325bd829c4db113bb66b93a41b983acb87edc`」仍为今天唯一正式版；`/releases/latest/download/ytmusic.js` 指向正式版资产，资产名固定为 `ytmusic.js`。
+当前发布记录：`2026.12.24.4`「GitHub Pre-release，tag `ytmusic-v2026.12.24.4`，资产 `ytmusic.js`，大小 `171607` 字节，SHA-256 `636ff2595f1d83a76a2d8b1b690c1b7358c793e0d58ccdd11903e3a4173bc90e`」包含 `user` 能力声明、`user.detail` 账号资料与 `FEmusic_history` 最近在听解析、`user.subscribedArtists` / `user.subscribedAlbums` 真实订阅与资料库映射、社交接口明确 `unsupported` 处理与相关自测；`2026.12.24`「tag `ytmusic-v2026.12.24`，Latest，普通 Release，资产 `ytmusic.js`，大小 `160000` 字节，SHA-256 `cf4949ffd2ba2ec7ded626a7dba325bd829c4db113bb66b93a41b983acb87edc`」仍为 2026-12-24 当天唯一 `YYYY.MM.DD` 版本；`/releases/latest/download/ytmusic.js` 指向 Latest 资产，资产名固定为 `ytmusic.js`。
 
-核对结果：仓库全部 Release 与 Tag 为 `ytmusic-v2026.12.24`、`ytmusic-v2026.12.24.1`、`ytmusic-v2026.12.24.2`、`ytmusic-v2026.12.24.3`、`ytmusic-v2026.12.24.4`，未发现 `2026.12.25` 及之后的版本；当前源码 `@version` 与 `PLUGIN_VERSION` 均为 `2026.12.24.4`，对应最新 Pre-release Tag。
+核对结果：仓库全部 Release 与 Tag 为 `ytmusic-v2026.12.24`、`ytmusic-v2026.12.24.1`、`ytmusic-v2026.12.24.2`、`ytmusic-v2026.12.24.3`、`ytmusic-v2026.12.24.4`，未发现 `2026.12.25` 及之后的版本；当前源码 `@version` 与 `PLUGIN_VERSION` 均为 `2026.12.24.4`，对应最新 GitHub Pre-release Tag。
 
 ## 已知限制
 

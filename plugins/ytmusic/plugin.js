@@ -9,7 +9,7 @@
  */
 
 // 插件版本号单一来源：头部 @version 与 handshake 返回值均从这里读取。
-// 正式版 YYYY.MM.DD（普通 GitHub Release）；测试版 YYYY.MM.DD.N（Pre-release）。
+// 日期型版本 YYYY.MM.DD（普通 GitHub Release）；序号型版本 YYYY.MM.DD.N（GitHub Pre-release）。
 const PLUGIN_VERSION = '2026.12.24.4';
 const PROTOCOL_VERSION = 1;
 const CAPABILITIES = [
