@@ -1,7 +1,7 @@
 /**
  * @id ytmusic
  * @name YouTube Music
- * @version 2026.12.25.1
+ * @version 2026.12.26
  * @author ciaotanjiajun
  * @description YouTube Music 在线源
  * @capabilities search,track,stream,lyric,playlist,playlist.readOnly,playlist.sections,comment,comment.readonly,recommend,chart,artist,album,user,auth,auth.cookie
@@ -10,7 +10,7 @@
 
 // 插件版本号单一来源：头部 @version 与 handshake 返回值均从这里读取。
 // 日期型版本 YYYY.MM.DD（普通 GitHub Release）；序号型版本 YYYY.MM.DD.N（GitHub Pre-release）。
-const PLUGIN_VERSION = '2026.12.25.1';
+const PLUGIN_VERSION = '2026.12.26';
 const PROTOCOL_VERSION = 1;
 const CAPABILITIES = [
   'search', 'track', 'stream', 'lyric',
