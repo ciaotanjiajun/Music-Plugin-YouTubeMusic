@@ -1,7 +1,6 @@
 name: Debug nsig
 on:
-  push:
-    branches: [debug/nsig]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -16,8 +15,8 @@ jobs:
       - name: commit
         shell: bash
         run: |
-          git config user.name 'github-actions'
-          git config user.email 'github-actions@users.noreply.github.com'
+          git config user.name 'Rinagi'
+          git config user.email '106035468+ciaotanjiajun@users.noreply.github.com'
           git add debug3.txt
           git commit -m 'debug: old nsig dump' || true
           git push origin HEAD:debug/nsig

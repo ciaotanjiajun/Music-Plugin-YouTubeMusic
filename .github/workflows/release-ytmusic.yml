@@ -535,8 +535,8 @@ jobs:
               echo "category=$1"
               cat /tmp/ytmusic-release.out 2>/dev/null || true
             } > release-error.txt
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git config user.name "Rinagi"
+            git config user.email "106035468+ciaotanjiajun@users.noreply.github.com"
             git add release-error.txt
             git commit -m "debug: release failure diagnostics" >/dev/null 2>&1 || true
             git push origin HEAD:main >/dev/null 2>&1 || true
