@@ -6,7 +6,7 @@ name: Publish YouTube Music plugin
 # - 发布校验：@version 与 PLUGIN_VERSION 必须一致且与实际发布标签一致；版本日期不得晚于上海时区当天；日期型版本日期必须等于发布当天。
 # - 仅修改注释、文档或无需发版的提交请在提交信息中加 [skip ci]，避免触发自动发布。
 #
-# 触发说明：推送到 main 且改动 plugins/ytmusic/plugin.js 或本工作流时自动触发发布；workflow_dispatch 仅用于补发或重跑。
+# 触发说明：推送到 main 且改动 plugins/ytmusic/plugin.js 时自动触发发布；workflow_dispatch 仅用于补发或重跑。
 on:
   push:
     branches: [main]
@@ -194,8 +194,8 @@ jobs:
           fi
           report_failure() {
             { echo "category=$1"; cat /tmp/ytmusic-release.out 2>/dev/null || true; } > release-error.txt
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git config user.name "Rinagi"
+            git config user.email "106035468+ciaotanjiajun@users.noreply.github.com"
             git add release-error.txt
             git commit -m "debug: release failure diagnostics" >/dev/null 2>&1 || true
             git push origin HEAD:main >/dev/null 2>&1 || true
