@@ -104,6 +104,76 @@ function accountHandler(extra) {
     return null;
   };
 }
+function contItem(token) {
+  return { continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token: token } } } };
+}
+function plTwoRow(pid, name, count, creator, owned, cover) {
+  const r = {
+    navigationEndpoint: { browseEndpoint: { browseId: 'VL' + pid } },
+    title: { runs: [{ text: name }] },
+    subtitle: { runs: [{ text: '歌单' }, { text: ' • ' }, { text: String(count) + ' 首' }, { text: ' • ' }, { text: creator || '测试账号' }] },
+    thumbnailRenderer: { musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: cover || 'https://img.test/playlist.jpg', width: 120, height: 120 }] } } },
+  };
+  if (owned) {
+    r.menu = { menuRenderer: { items: [{ menuNavigationItemRenderer: { navigationEndpoint: { playlistEditorEndpoint: { playlistId: pid } } } }] } };
+  }
+  return { musicTwoRowItemRenderer: r };
+}
+function plAddTile() {
+  return { musicTwoRowItemRenderer: { title: { runs: [{ text: '新建歌单' }] } } };
+}
+function likedHeaderObj(count) {
+  return {
+    musicResponsiveHeaderRenderer: {
+      title: { runs: [{ text: 'Liked Music' }] },
+      subtitle: { runs: [{ text: '歌单' }, { text: ' • ' }, { text: '测试账号' }] },
+      secondSubtitle: { runs: [{ text: String(count) + ' 首歌' }] },
+      thumbnail: { musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: 'https://img.test/liked.jpg', width: 240, height: 240 }] } } },
+    },
+  };
+}
+function likedPlaylistResp(vids, count, token) {
+  const items = vids.map(function (v) { return trackMRLIR(v, '歌曲' + v, '歌手' + v); });
+  if (token) items.push(contItem(token));
+  return {
+    contents: {
+      singleColumnBrowseResultsRenderer: {
+        tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [
+          likedHeaderObj(count),
+          { musicPlaylistShelfRenderer: { contents: items } },
+        ] } } } }],
+      },
+    },
+  };
+}
+function playlistContResp(vids, token) {
+  const items = vids.map(function (v) { return trackMRLIR(v, '歌曲' + v, '歌手' + v); });
+  if (token) items.push(contItem(token));
+  return {
+    continuationContents: {
+      musicPlaylistShelfRenderer: {
+        contents: items,
+        continuations: token ? [{ nextContinuationData: { continuation: token } }] : [],
+      },
+    },
+  };
+}
+function libraryGridResp(items, token) {
+  const all = items.slice();
+  if (token) all.push(contItem(token));
+  return {
+    contents: {
+      singleColumnBrowseResultsRenderer: {
+        tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [{ gridRenderer: { items: all } }] } } } }],
+      },
+    },
+  };
+}
+function libraryContResp(items, token) {
+  const all = items.slice();
+  if (token) all.push(contItem(token));
+  return { onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: all } }] };
+}
 
 (async () => {
   // 1. capabilities: exact host readOnly token, no fake search empty results
@@ -113,8 +183,11 @@ function accountHandler(extra) {
     const caps = hs.capabilities || [];
     ok(caps.indexOf('playlist.readOnly') >= 0, 'handshake declares exact playlist.readOnly');
     ok(caps.indexOf('playlist.readonly') < 0, 'handshake does not use unrecognized lowercase playlist.readonly');
+    ok(caps.indexOf('playlist.sections') >= 0 && caps.indexOf('playlist.liked') >= 0
+      && caps.indexOf('playlist.created') >= 0 && caps.indexOf('playlist.collected') >= 0
+      && caps.indexOf('like') >= 0, 'handshake declares account playlist sections/liked/created/collected/like capabilities');
     ok(caps.indexOf('user') >= 0 && caps.indexOf('comment') >= 0 && caps.indexOf('lyric') >= 0, 'handshake declares user/comment/lyric');
-    ok(caps.indexOf('mv') < 0 && caps.indexOf('podcast') < 0 && caps.indexOf('fm') < 0, 'handshake does not declare unimplemented mv/podcast/fm');
+    ok(caps.indexOf('mv') < 0 && caps.indexOf('podcast') < 0 && caps.indexOf('fm') < 0 && caps.indexOf('recommend.daily') < 0, 'handshake does not declare unimplemented mv/podcast/fm/daily');
 
     for (const m of ['search.users', 'search.podcastShows', 'search.mvs']) {
       let err = null;
@@ -126,7 +199,7 @@ function accountHandler(extra) {
       try { await ctx.plugin.dispatch(m, {}); } catch (e) { err = e; }
       ok(!!err && err.ytTag === 'unsupported' && !/method not found/.test(String(err.message)), m + ' returns readable unsupported instead of method not found');
     }
-    for (const m of ['playlist.create', 'playlist.update', 'playlist.delete', 'playlist.reorder', 'playlist.subscribe', 'like.set']) {
+    for (const m of ['playlist.create', 'playlist.update', 'playlist.delete', 'playlist.reorder', 'playlist.subscribe']) {
       let err = null;
       try { await ctx.plugin.dispatch(m, {}); } catch (e) { err = e; }
       ok(!!err && err.ytTag === 'readonly' && /只读/.test(String(err.message)), m + ' throws explicit readonly error');
@@ -535,6 +608,269 @@ function accountHandler(extra) {
     let exErr = null;
     try { await ctx.plugin.dispatch('auth.cookie.export', {}); } catch (e) { exErr = e; }
     ok(!!exErr && exErr.message === '当前未登录，无法导出 Cookie', 'auth.cookie.export rejects after logout');
+  }
+
+  // 10. account playlists, liked ids, continuation pagination and like.set
+  {
+    const created = plTwoRow('PL_own', '自建歌单', 3, '测试账号', true);
+    const collected = plTwoRow('PL_col', '收藏歌单', 1, '其他作者', false);
+    const dupOwn = plTwoRow('PL_own', '自建歌单副本', 9, '测试账号', true);
+    const lmItem = plTwoRow('LM', 'Liked Music', 1, '测试账号', true);
+    const library = libraryGridResp([plAddTile(), created, collected], 'LIB_P2');
+    const libPage2 = libraryContResp([dupOwn, lmItem], '');
+
+    const noAuth = newHost({});
+    for (const item of [
+      ['playlist.user', { limit: 100, offset: 0 }, 'playlist.user'],
+      ['playlist.likedIds', {}, 'playlist.likedIds'],
+      ['like.set', { id: 1234567, like: true }, 'like.set'],
+    ]) {
+      let e = null;
+      try { await noAuth.plugin.dispatch(item[0], item[1]); } catch (err) { e = err; }
+      includes(String(e && e.message || ''), 'Cookie', item[2] + ' unauthenticated error instructs Cookie login');
+      ok(!!e && e.ytTag === 'auth', item[2] + ' unauthenticated error tag is auth');
+    }
+
+    for (const item of [
+      ['playlist.user', { limit: 100, offset: 0 }, 'playlist.user'],
+      ['playlist.likedIds', {}, 'playlist.likedIds'],
+      ['like.set', { id: 1234567, like: false }, 'like.set'],
+    ]) {
+      const exp = newHost({ cookie: VALID_COOKIE }, async (opts, u) => {
+        if (u === 'https://music.youtube.com/' || u === 'https://www.youtube.com/') return res(200, BOOT_HTML);
+        if (u.indexOf('/youtubei/v1/account/account_menu') >= 0) return res(401, { error: { code: 401, status: 'UNAUTHENTICATED', message: 'unauthorized' } });
+        return null;
+      });
+      let e = null;
+      try { await exp.plugin.dispatch(item[0], item[1]); } catch (err) { e = err; }
+      ok(!!e && /重新登录/.test(String(e.message)) && e.ytTag === 'auth', item[2] + ' expired cookie prompts re-login');
+      eq(exp.getSaved().cookie || '', '', item[2] + ' expired cookie clears persisted state');
+    }
+
+    let browseVllmCount = 0;
+    const ctx = newHost({ cookie: VALID_COOKIE }, accountHandler(async (opts, u) => {
+      if (u.indexOf('/youtubei/v1/search') >= 0) {
+        return res(200, { contents: { sectionListRenderer: { contents: [{ musicShelfRenderer: { contents: [trackMRLIR('like_vid', '红心歌曲', '歌手')] } }] } } });
+      }
+      if (u.indexOf('/youtubei/v1/browse') >= 0) {
+        const b = parseBody(opts);
+        if (b.continuation === 'LIB_P2') return res(200, libPage2);
+        if (b.continuation === 'PL_T1') return res(200, playlistContResp(['pg2', 'pg1'], 'PL_T2'));
+        if (b.continuation === 'PL_T2') return res(200, playlistContResp(['pg3'], ''));
+        if (b.browseId === 'FEmusic_liked_playlists') return res(200, library);
+        if (b.browseId === 'VLLM') {
+          browseVllmCount++;
+          return res(200, likedPlaylistResp(['liked_other'], 1, ''));
+        }
+        if (b.browseId === 'VLPL_own') {
+          return res(200, { contents: { singleColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [
+            { musicResponsiveHeaderRenderer: { title: { runs: [{ text: '自建歌单' }] }, subtitle: { runs: [{ text: '测试账号' }] }, secondSubtitle: { runs: [{ text: '3 首歌' }] } } },
+            { musicPlaylistShelfRenderer: { contents: [trackMRLIR('pg1', '歌曲pg1', '歌手'), contItem('PL_T1')] } },
+          ] } } } }] } } });
+        }
+        if (b.browseId === 'VLPL_col') {
+          return res(200, { contents: { singleColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [
+            { musicResponsiveHeaderRenderer: { title: { runs: [{ text: '收藏歌单' }] }, subtitle: { runs: [{ text: '其他作者' }] }, secondSubtitle: { runs: [{ text: '1 首歌' }] } } },
+            { musicPlaylistShelfRenderer: { contents: [trackMRLIR('col1', '收藏歌曲', '歌手')] } },
+          ] } } } }] } } });
+        }
+        return res(404, '');
+      }
+      if (u.indexOf('/youtubei/v1/like/like') >= 0) return res(200, { responseContext: {} });
+      if (u.indexOf('/youtubei/v1/like/removelike') >= 0) return res(200, { responseContext: {} });
+      return null;
+    }));
+
+    const ps = await ctx.plugin.dispatch('playlist.user', { uid: 1, limit: 100, offset: 0 });
+    ok(ps.length === 3, 'playlist.user returns liked playlist + deduplicated account playlists across pages');
+    eq(ps[0].kind, 'liked', 'playlist.user first item is kind liked');
+    eq(ps[0].name, '喜欢的歌曲', 'liked playlist uses 喜欢的歌曲 name');
+    ok(ps[0].coverUrl.indexOf('liked.jpg') >= 0 && ps[0].trackCount === 1, 'liked playlist maps real cover/trackCount from header');
+    eq(ps[0].creatorName, '测试账号', 'liked playlist creatorName uses account nickname');
+    eq(ps[0].subscribed, false, 'liked playlist subscribed=false');
+    const own = ps.filter(function (x) { return x.name === '自建歌单'; })[0];
+    const col = ps.filter(function (x) { return x.name === '收藏歌单'; })[0];
+    ok(!!own && own.kind === 'created' && own.subscribed === false, 'owned playlist maps kind=created subscribed=false');
+    ok(!!col && col.kind === 'collected' && col.subscribed === true, 'collected playlist maps kind=collected subscribed=true');
+    ok(!!own && ps.filter(function (x) { return x.id === own.id; }).length === 1, 'same playlist is not duplicated across kinds/sections');
+    ok(ps.every(function (x) { return !!x.kind && typeof x.subscribed === 'boolean'; }), 'playlist.user items include kind and subscribed');
+
+    const ownDetail = await ctx.plugin.dispatch('playlist.get', { id: own.id });
+    eq(ownDetail.info.kind, 'created', 'playlist.get preserves account playlist kind created');
+    ok(ownDetail.tracks.length === 3 && ownDetail.tracks[0].name === '歌曲pg1' && ownDetail.tracks[2].name === '歌曲pg3', 'playlist.get follows continuation pages for account playlist');
+    eq(ownDetail.info.trackCount, 3, 'account playlist info keeps real header trackCount');
+    const colDetail = await ctx.plugin.dispatch('playlist.get', { id: col.id });
+    eq(colDetail.info.kind, 'collected', 'playlist.get maps collected playlist kind');
+    eq(colDetail.info.subscribed, true, 'playlist.get collected playlist subscribed=true');
+
+    const likedId = ps[0].id;
+    const likedDetail = await ctx.plugin.dispatch('playlist.get', { id: likedId });
+    eq(likedDetail.info.kind, 'liked', 'playlist.get maps liked playlist kind');
+    eq(likedDetail.tracks.length, 1, 'liked playlist detail returns initial tracks');
+    const otherId = likedDetail.tracks[0].id;
+    const likedTracks = await ctx.plugin.dispatch('playlist.tracks', { pid: likedId, offset: 0, limit: 10 });
+    ok(likedTracks.items.length === 1 && likedTracks.items[0].id === otherId && likedTracks.hasMore === false, 'playlist.tracks opens liked playlist');
+    const idsBefore = await ctx.plugin.dispatch('playlist.likedIds', { uid: 1 });
+    ok(idsBefore.length === 1 && idsBefore[0] === otherId, 'playlist.likedIds returns real liked track ids');
+
+    const sr = await ctx.plugin.dispatch('search.tracks', { q: '红心', limit: 5 });
+    const likeId = sr.items[0].id;
+    const vllmBefore = browseVllmCount;
+    const lr = await ctx.plugin.dispatch('like.set', { id: likeId, like: true });
+    ok(lr && lr.ok === true && lr.liked === true, 'like.set returns success for like');
+    const likeReq = ctx.requests.filter(function (x) { return x.url.indexOf('/youtubei/v1/like/like') >= 0; })[0];
+    ok(!!likeReq && likeReq.method === 'POST', 'like.set calls InnerTube like/like via POST');
+    ok(parseBody(likeReq).target && parseBody(likeReq).target.videoId === 'like_vid', 'like.set body carries target.videoId');
+    ok(/SAPISIDHASH/.test(likeReq.headers.Authorization || ''), 'like.set sends SAPISIDHASH auth header');
+    ok(/__Secure-3PAPISID=TEST_SECRET_VALUE/.test(likeReq.headers.Cookie || ''), 'like.set sends persisted cookie');
+    const idsAfterLike = await ctx.plugin.dispatch('playlist.likedIds', { uid: 1 });
+    ok(idsAfterLike.length === 2 && idsAfterLike[0] === likeId && idsAfterLike[1] === otherId, 'like.set updates likedIds local state immediately');
+    eq(browseVllmCount, vllmBefore, 'likedIds local state avoids refetch after like');
+    const likedAfterLike = await ctx.plugin.dispatch('playlist.get', { id: likedId });
+    ok(likedAfterLike.tracks.length === 2 && likedAfterLike.tracks[0].id === likeId && likedAfterLike.info.trackCount === 2, 'like.set updates 我喜欢的 playlist cache immediately');
+
+    const ur = await ctx.plugin.dispatch('like.set', { id: likeId, like: false });
+    ok(ur && ur.ok === true && ur.liked === false, 'like.set returns success for unlike');
+    const unlikeReq = ctx.requests.filter(function (x) { return x.url.indexOf('/youtubei/v1/like/removelike') >= 0; })[0];
+    ok(!!unlikeReq && parseBody(unlikeReq).target.videoId === 'like_vid', 'like.set calls like/removelike for unlike');
+    const idsAfterUnlike = await ctx.plugin.dispatch('playlist.likedIds', { uid: 1 });
+    ok(idsAfterUnlike.length === 1 && idsAfterUnlike[0] === otherId, 'unlike updates likedIds local state immediately');
+    const likedAfterUnlike = await ctx.plugin.dispatch('playlist.get', { id: likedId });
+    ok(likedAfterUnlike.tracks.length === 1 && likedAfterUnlike.tracks[0].id === otherId && likedAfterUnlike.info.trackCount === 1, 'unlike updates 我喜欢的 playlist cache immediately');
+    ok(ctx.logs.join('\n').indexOf('TEST_SECRET_VALUE') < 0, 'playlist/like logs do not leak cookie secret');
+
+    // unavailable / invalid song before request
+    let unavailableErr = null;
+    const likeReqCountBefore = ctx.requests.filter(function (x) { return x.url.indexOf('/youtubei/v1/like/') >= 0; }).length;
+    try { await ctx.plugin.dispatch('like.set', { id: 999999999, like: true }); } catch (e) { unavailableErr = e; }
+    ok(!!unavailableErr && unavailableErr.ytTag === 'unavailable' && /歌曲不可用/.test(String(unavailableErr.message)), 'like.set returns explicit unavailable error for unmapped song');
+    eq(ctx.requests.filter(function (x) { return x.url.indexOf('/youtubei/v1/like/') >= 0; }).length, likeReqCountBefore, 'unavailable song does not send fake like request');
+
+    // keep playlist.user pagination failure readable
+    const libFailCtx = newHost({ cookie: VALID_COOKIE }, accountHandler(async (opts, u) => {
+      if (u.indexOf('/youtubei/v1/browse') >= 0) {
+        const b = parseBody(opts);
+        if (b.continuation === 'LIB_P2') return res(500, 'library page failed');
+        if (b.browseId === 'FEmusic_liked_playlists') return res(200, libraryGridResp([plAddTile(), created], 'LIB_P2'));
+        return null;
+      }
+      return null;
+    }));
+    let libFailErr = null;
+    try { await libFailCtx.plugin.dispatch('playlist.user', { uid: 1, limit: 100, offset: 0 }); } catch (e) { libFailErr = e; }
+    ok(!!libFailErr && /账号歌单分页失败/.test(String(libFailErr.message)) && /重试/.test(String(libFailErr.message)), 'playlist.user pagination failure throws readable retry error instead of partial');
+
+    // playlist.get pagination failure must throw, not return partial tracks
+    const failCtx = newHost({ cookie: VALID_COOKIE, idMap: { 'p:PL_fail': 3333333 }, revMap: { '3333333': 'p:PL_fail' } }, accountHandler(async (opts, u) => {
+      if (u.indexOf('/youtubei/v1/browse') < 0) return null;
+      const b = parseBody(opts);
+      if (b.continuation === 'PL_FAIL') return res(500, 'playlist page failed');
+      if (b.browseId === 'VLPL_fail') {
+        return res(200, { contents: { singleColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [
+          { musicResponsiveHeaderRenderer: { title: { runs: [{ text: '分页失败歌单' }] }, secondSubtitle: { runs: [{ text: '2 首歌' }] } } },
+          { musicPlaylistShelfRenderer: { contents: [trackMRLIR('fail1', '第一首', '歌手'), contItem('PL_FAIL')] } },
+        ] } } } }] } } });
+      }
+      return null;
+    }));
+    let pageErr = null;
+    try { await failCtx.plugin.dispatch('playlist.get', { id: 3333333 }); } catch (e) { pageErr = e; }
+    ok(!!pageErr && /分页加载失败/.test(String(pageErr.message)) && /重试/.test(String(pageErr.message)), 'playlist.get continuation failure throws readable retry error');
+    let pageTracksErr = null;
+    try { await failCtx.plugin.dispatch('playlist.tracks', { pid: 3333333, offset: 0, limit: 30 }); } catch (e) { pageTracksErr = e; }
+    ok(!!pageTracksErr && /分页加载失败/.test(String(pageTracksErr.message)) && /重试/.test(String(pageTracksErr.message)), 'playlist.tracks continuation failure throws readable retry error');
+
+    // cookie invalid during playlist.get clears state with re-login message
+    const expiredDetailCtx = newHost({ cookie: VALID_COOKIE, idMap: { 'p:PL_col': 4444444 }, revMap: { '4444444': 'p:PL_col' } }, accountHandler(async (opts, u) => {
+      if (u.indexOf('/youtubei/v1/browse') >= 0) return res(401, { error: { code: 401, status: 'UNAUTHENTICATED', message: 'unauthorized' } });
+      return null;
+    }));
+    let expiredDetailErr = null;
+    try { await expiredDetailCtx.plugin.dispatch('playlist.get', { id: 4444444 }); } catch (e) { expiredDetailErr = e; }
+    ok(!!expiredDetailErr && /重新登录/.test(String(expiredDetailErr.message)), 'playlist.get cookie expiry prompts re-login');
+    eq(expiredDetailCtx.getSaved().cookie || '', '', 'playlist.get cookie expiry clears persisted cookie');
+
+    // >500 tracks are not silently truncated; continuation pages accumulate and slice works
+    const bigInitial = [];
+    const bigPage2 = [];
+    const bigPage3 = [];
+    for (let n = 0; n < 501; n++) {
+      if (n < 200) bigInitial.push('big_' + n);
+      else if (n < 400) bigPage2.push('big_' + n);
+      else bigPage3.push('big_' + n);
+    }
+    const bigCtx = newHost({ idMap: { 'p:PL_big': 5555555 }, revMap: { '5555555': 'p:PL_big' } }, async (opts, u) => {
+      if (u === 'https://music.youtube.com/' || u === 'https://www.youtube.com/') return res(200, BOOT_HTML);
+      if (u.indexOf('/youtubei/v1/browse') < 0) return null;
+      const b = parseBody(opts);
+      if (!b.continuation && b.browseId === 'VLPL_big') {
+        const items = bigInitial.map(function (v) { return trackMRLIR(v, '歌曲' + v, '歌手'); });
+        items.push(contItem('BIG_1'));
+        return res(200, { contents: { singleColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [
+          { musicResponsiveHeaderRenderer: { title: { runs: [{ text: '大歌单' }] }, secondSubtitle: { runs: [{ text: '501 首歌' }] } } },
+          { musicPlaylistShelfRenderer: { contents: items } },
+        ] } } } }] } } });
+      }
+      if (b.continuation === 'BIG_1') return res(200, playlistContResp(bigPage2, 'BIG_2'));
+      if (b.continuation === 'BIG_2') return res(200, playlistContResp(bigPage3, ''));
+      return res(404, '');
+    });
+    const bigDetail = await bigCtx.plugin.dispatch('playlist.get', { id: 5555555 });
+    eq(bigDetail.tracks.length, 501, 'playlist.get loads more than 500 tracks via continuation pages');
+    const bigPage = await bigCtx.plugin.dispatch('playlist.tracks', { pid: 5555555, offset: 495, limit: 10 });
+    ok(bigPage.items.length === 6 && bigPage.items[5].name === '歌曲big_500' && bigPage.hasMore === false && bigPage.total === 501, 'playlist.tracks supports offsets beyond 500 without truncation');
+
+    // liked IDs pagination, dedupe and order (no 500 limit)
+    const likedCtx = newHost({ cookie: VALID_COOKIE }, accountHandler(async (opts, u) => {
+      if (u.indexOf('/youtubei/v1/browse') < 0) return null;
+      const b = parseBody(opts);
+      if (!b.continuation && b.browseId === 'VLLM') return res(200, likedPlaylistResp(['lk1', 'lk2'], 4, 'LIKED_2'));
+      if (b.continuation === 'LIKED_2') return res(200, playlistContResp(['lk2', 'lk3'], 'LIKED_3'));
+      if (b.continuation === 'LIKED_3') return res(200, playlistContResp(['lk4'], ''));
+      return res(404, '');
+    }));
+    const likedIds = await likedCtx.plugin.dispatch('playlist.likedIds', { uid: 1 });
+    ok(likedIds.length === 4 && new Set(likedIds).size === 4, 'playlist.likedIds paginates all pages and deduplicates ids');
+    // verify order stable against playlist.get using a seeded LM mapping
+    const likedOrderCtx = newHost({ cookie: VALID_COOKIE, idMap: { 'p:LM': 6666666 }, revMap: { '6666666': 'p:LM' } }, accountHandler(async (opts, u) => {
+      if (u.indexOf('/youtubei/v1/browse') < 0) return null;
+      const b = parseBody(opts);
+      if (!b.continuation && b.browseId === 'VLLM') return res(200, likedPlaylistResp(['lk1', 'lk2'], 4, 'LIKED_2'));
+      if (b.continuation === 'LIKED_2') return res(200, playlistContResp(['lk2', 'lk3'], 'LIKED_3'));
+      if (b.continuation === 'LIKED_3') return res(200, playlistContResp(['lk4'], ''));
+      return res(404, '');
+    }));
+    const expectedLikedDetail = await likedOrderCtx.plugin.dispatch('playlist.get', { id: 6666666 });
+    const expectedIds = expectedLikedDetail.tracks.map(function (t) { return t.id; });
+    const orderedLikedIds = await likedOrderCtx.plugin.dispatch('playlist.likedIds', { uid: 1 });
+    eq(JSON.stringify(orderedLikedIds), JSON.stringify(expectedIds), 'playlist.likedIds preserves real playlist order after dedupe');
+
+    const likedFailCtx = newHost({ cookie: VALID_COOKIE }, accountHandler(async (opts, u) => {
+      if (u.indexOf('/youtubei/v1/browse') < 0) return null;
+      const b = parseBody(opts);
+      if (!b.continuation && b.browseId === 'VLLM') return res(200, likedPlaylistResp(['lk1'], 2, 'LIKED_FAIL'));
+      if (b.continuation === 'LIKED_FAIL') return res(500, 'liked page failed');
+      return null;
+    }));
+    let likedFailErr = null;
+    try { await likedFailCtx.plugin.dispatch('playlist.likedIds', { uid: 1 }); } catch (e) { likedFailErr = e; }
+    ok(!!likedFailErr && /分页加载失败/.test(String(likedFailErr.message)) && /重试/.test(String(likedFailErr.message)), 'playlist.likedIds continuation failure throws readable retry error instead of partial ids');
+
+    // like.set error mapping: not found, gated, server error
+    const errorCases = [
+      { key: 'v:bad_vid', id: 7777771, status: 404, body: { error: { code: 404, message: 'Video not found' } }, pattern: /歌曲不可用|已下架/, label: 'like.set maps not-found video to unavailable error' },
+      { key: 'v:gated_vid', id: 7777772, status: 200, body: { actions: [{ showEngagementPanelEndpoint: {} }] }, pattern: /账号验证/, label: 'like.set rejects gated response instead of fake success' },
+      { key: 'v:err_vid', id: 7777773, status: 500, body: { error: { code: 500, message: 'backend down' } }, pattern: /喜欢歌曲失败|重试/, label: 'like.set maps server failure to readable retry error' },
+    ];
+    for (const ec of errorCases) {
+      const errCtx = newHost({ cookie: VALID_COOKIE, idMap: { [ec.key]: ec.id }, revMap: { [String(ec.id)]: ec.key } }, accountHandler(async (opts, u) => {
+        if (u.indexOf('/youtubei/v1/like/like') >= 0) return res(ec.status, ec.body);
+        return null;
+      }));
+      let err = null;
+      try { await errCtx.plugin.dispatch('like.set', { id: ec.id, like: true }); } catch (e) { err = e; }
+      ok(!!err && ec.pattern.test(String(err.message)), ec.label);
+    }
   }
 
   console.log('SUMMARY: passed=' + passed + ', failed=' + failed);

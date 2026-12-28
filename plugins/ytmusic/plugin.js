@@ -1,20 +1,21 @@
 /**
  * @id ytmusic
  * @name YouTube Music
- * @version 2026.12.26
+ * @version 2026.12.28
  * @author ciaotanjiajun
  * @description YouTube Music 在线源
- * @capabilities search,track,stream,lyric,playlist,playlist.readOnly,playlist.sections,comment,comment.readonly,recommend,chart,artist,album,user,auth,auth.cookie
+ * @capabilities search,track,stream,lyric,playlist,playlist.readOnly,playlist.sections,playlist.liked,playlist.created,playlist.collected,like,comment,comment.readonly,recommend,chart,artist,album,user,auth,auth.cookie
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-YouTubeMusic/releases/latest/download/ytmusic.js
  */
 
 // 插件版本号单一来源：头部 @version 与 handshake 返回值均从这里读取。
 // 日期型版本 YYYY.MM.DD（普通 GitHub Release）；序号型版本 YYYY.MM.DD.N（GitHub Pre-release）。
-const PLUGIN_VERSION = '2026.12.26';
+const PLUGIN_VERSION = '2026.12.28';
 const PROTOCOL_VERSION = 1;
 const CAPABILITIES = [
   'search', 'track', 'stream', 'lyric',
   'playlist', 'playlist.readOnly', 'playlist.sections',
+  'playlist.liked', 'playlist.created', 'playlist.collected', 'like',
   'comment', 'comment.readonly',
   'recommend', 'chart', 'artist', 'album', 'user',
   'auth', 'auth.cookie',
@@ -322,6 +323,9 @@ const artistCache = {};
 const homepageCache = { ts: 0, value: null };
 const chartsCache = { ts: 0, value: null };
 const playlistCache = {};
+const accountPlaylistMeta = {};
+const likedHeaderCache = { ts: 0, value: null };
+const likedIdsCache = { ts: 0, ids: null };
 let bootCache = null;
 let wwwBootCache = null;
 function clearSessionCaches() {
@@ -330,6 +334,9 @@ function clearSessionCaches() {
   for (const k in browseCache) delete browseCache[k];
   for (const k in artistCache) delete artistCache[k];
   for (const k in playlistCache) delete playlistCache[k];
+  for (const k in accountPlaylistMeta) delete accountPlaylistMeta[k];
+  likedHeaderCache.ts = 0; likedHeaderCache.value = null;
+  likedIdsCache.ts = 0; likedIdsCache.ids = null;
   homepageCache.ts = 0; homepageCache.value = null;
   chartsCache.ts = 0; chartsCache.value = null;
 }
@@ -427,7 +434,7 @@ function sanitizeCookie(raw) {
 function normalizeCookieInput(raw) {
   const s = toStr(raw).replace(/^\s*cookie\s*:\s*/i, '').trim();
   if (!s) return '';
-  // 兼容只粘贴 __Secure-3PAPISID 的 Value（宿主登录页当前把 ytmusic 字段名写死成 MUSIC_U）。
+  // 兼容只粘贴 __Secure-3PAPISID 的 Value（登录页支持填写单个 Cookie 值或整串 Cookie）。
   const knownCookie = /(?:^|;)\s*(?:__Secure-3PAPISID|__Secure-1PAPISID|SAPISID|SID|HSID|SSID|APISID|LOGIN_INFO)\s*=/i.test(s);
   const looksLikeNameValue = /^[A-Za-z0-9_.\-]+\s*=/.test(s);
   if (!knownCookie && !looksLikeNameValue && s.indexOf(';') < 0
@@ -437,7 +444,7 @@ function normalizeCookieInput(raw) {
   return s;
 }
 function cookieHelpText() {
-  return 'Cookie 获取步骤：浏览器打开 https://music.youtube.com 并登录 Google 账号 → F12 → Application/应用 → Cookies → https://music.youtube.com → 复制 __Secure-3PAPISID 的 Value，或复制整串 Cookie（必须包含 __Secure-3PAPISID=...）。注意：字段名是 __Secure-3PAPISID，不是 MUSIC_U。';
+  return 'Cookie 获取步骤：浏览器打开 https://music.youtube.com 并登录 Google 账号 → F12 → Application/应用 → Cookies → https://music.youtube.com → 复制 __Secure-3PAPISID 的 Value，或复制整串 Cookie（必须包含 __Secure-3PAPISID=...）。';
 }
 function cookieString() {
   const base = sanitizeCookie(state.cookie);
@@ -1564,16 +1571,24 @@ function dtoAlbum(raw) {
     publishTimeMs: toInt(r.publishTimeMs, 0),
   };
 }
+function normalizePlaylistKind(kind) {
+  const k = clean(toStr(kind));
+  if (k === 'liked' || k === 'created' || k === 'collected' || k === 'systemDefault' || k === 'other') return k;
+  return 'other';
+}
 function dtoPlaylist(raw) {
   const r = asMap(raw);
   if (!r.rawPlaylistId) return null;
+  const kind = normalizePlaylistKind(r.kind || (r.rawPlaylistId === 'LM' ? 'liked' : 'other'));
+  const subscribed = r.subscribed !== undefined ? r.subscribed === true : kind === 'collected';
   return {
     id: idFor('p', r.rawPlaylistId),
     name: clean(r.name || '未知歌单'),
     coverUrl: fixImage(r.coverUrl || ''),
     trackCount: toInt(r.trackCount, 0),
     creatorName: clean(r.creatorName || 'YouTube Music'),
-    subscribed: false,
+    subscribed: subscribed,
+    kind: kind,
   };
 }
 
@@ -3358,6 +3373,7 @@ function parsePlaylistHeader(response) {
   let description = '';
   const shelf = findFirstObject(header, ['musicDescriptionShelfRenderer'], 5);
   if (shelf) description = cleanLines(txt(shelf.description));
+  const owned = !!findFirstObject(response, ['musicEditablePlaylistDetailHeaderRenderer'], 10);
   return {
     name: name,
     coverUrl: cover,
@@ -3365,6 +3381,7 @@ function parsePlaylistHeader(response) {
     trackCount: trackCount,
     description: description,
     hasHeader: !!Object.keys(header).length || !!name,
+    owned: owned,
   };
 }
 function rawTrackFromShelfItem(item, fallback) {
@@ -3413,10 +3430,327 @@ function tracksFromTrackShelves(response, fallback) {
   });
   return { tracks: tracks, token: token };
 }
+const MAX_PLAYLIST_PAGES = 1000;
+function playlistFetchLimit(maxTracks) {
+  if (maxTracks === undefined || maxTracks === null) return Infinity;
+  const n = Number(maxTracks);
+  if (!isFinite(n)) return Infinity;
+  const i = Math.floor(n);
+  return i > 0 ? i : Infinity;
+}
+function playlistOwnedFromMenuItem(renderer, rawId) {
+  const menuItems = asList(dig(asMap(renderer), ['menu', 'menuRenderer', 'items']));
+  let matched = false;
+  function scan(node, depth) {
+    if (matched || !node || typeof node !== 'object' || depth > 12) return;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length && !matched; i++) scan(node[i], depth + 1);
+      return;
+    }
+    for (const k in node) {
+      if (!Object.prototype.hasOwnProperty.call(node, k)) continue;
+      const v = node[k];
+      if ((k === 'playlistEditorEndpoint' || k === 'playlistEditEndpoint') && v && typeof v === 'object') {
+        const pid = toStr(dig(v, ['playlistId']) || '');
+        if (pid === rawId) { matched = true; return; }
+      }
+      if (v && typeof v === 'object') scan(v, depth + 1);
+      if (matched) return;
+    }
+  }
+  scan(menuItems, 0);
+  return matched;
+}
+function isNewPlaylistLibraryTile(renderer) {
+  const t = titleOfRenderer(renderer).toLowerCase();
+  if (!t) return false;
+  return /new playlist|create playlist|新建歌单|创建歌单|新建播放列表|建立播放清单|新增播放列表|新規プレイリスト/.test(t);
+}
+function shelfContinuationToken(shelf) {
+  const s = asMap(shelf);
+  return tokenFromNode(s.continuations || [], 0)
+    || tokenFromNode(s.items || [], 0)
+    || tokenFromNode(s.contents || [], 0);
+}
+async function fetchLikedPlaylistHeader(force) {
+  if (!force && likedHeaderCache.value && Date.now() - likedHeaderCache.ts < 2 * 60 * 1000) {
+    return likedHeaderCache.value;
+  }
+  const res = await ytApi('browse', { browseId: 'VLLM' });
+  const header = parsePlaylistHeader(res);
+  if (header.hasHeader || header.name || header.coverUrl || header.trackCount) {
+    likedHeaderCache.value = header;
+    likedHeaderCache.ts = Date.now();
+  }
+  return header;
+}
+async function fetchAccountPlaylistsRaw(acc, targetCount) {
+  const result = { items: [], likedRaw: null };
+  const seen = {};
+  const seenTokens = {};
+  const label = '账号歌单';
+  let res = await ytApi('browse', { browseId: 'FEmusic_liked_playlists' });
+  const shelf = findFirstObject(asMap(res), ['gridRenderer', 'musicShelfRenderer'], 16);
+  if (!shelf) {
+    const emptyText = libraryEmptyText(res);
+    if (emptyText || isLibraryEmptyShell(res)) {
+      hostLog('playlist.user 账号歌单为空：' + (emptyText || '账号没有歌单').slice(0, 120));
+      return result;
+    }
+    throw yerr('读取账号歌单失败：接口未返回可解析的列表数据，请稍后重试', 'parse');
+  }
+  function collectContents(contents) {
+    const list = asList(contents);
+    let recognized = 0;
+    let unknown = 0;
+    let token = '';
+    for (let i = 0; i < list.length; i++) {
+      const it = asMap(list[i]);
+      if (it.continuationItemRenderer) {
+        if (!token) token = tokenFromNode(it, 0);
+        continue;
+      }
+      let renderer = null;
+      let raw = null;
+      if (it.musicTwoRowItemRenderer) {
+        renderer = asMap(it.musicTwoRowItemRenderer);
+        raw = rawPlaylistFromTwoRow(renderer);
+      } else if (it.musicResponsiveListItemRenderer) {
+        renderer = asMap(it.musicResponsiveListItemRenderer);
+        raw = rawPlaylistFromMRLIR(renderer);
+      } else if (Array.isArray(it.items)) {
+        const nested = asList(it.items);
+        for (let j = 0; j < nested.length; j++) {
+          const ni = asMap(nested[j]);
+          if (ni.musicTwoRowItemRenderer || ni.musicResponsiveListItemRenderer) {
+            const r = asMap(ni.musicTwoRowItemRenderer || ni.musicResponsiveListItemRenderer);
+            const nr = ni.musicTwoRowItemRenderer ? rawPlaylistFromTwoRow(r) : rawPlaylistFromMRLIR(r);
+            if (nr && nr.rawPlaylistId === 'LM' && !result.likedRaw) result.likedRaw = nr;
+            else if (nr && !seen[nr.rawPlaylistId]) {
+              seen[nr.rawPlaylistId] = true;
+              const ownedN = playlistOwnedFromMenuItem(r, nr.rawPlaylistId);
+              nr.kind = ownedN ? 'created' : 'collected';
+              nr.subscribed = !ownedN;
+              if (ownedN && (!nr.creatorName || nr.creatorName === 'YouTube Music') && acc && acc.nickname) nr.creatorName = acc.nickname;
+              accountPlaylistMeta[nr.rawPlaylistId] = { kind: nr.kind, subscribed: nr.subscribed, name: nr.name, creatorName: nr.creatorName };
+              result.items.push(nr);
+              recognized++;
+            }
+          }
+        }
+        continue;
+      } else {
+        unknown++;
+        continue;
+      }
+      if (!raw) {
+        if (isNewPlaylistLibraryTile(renderer)) continue;
+        unknown++;
+        continue;
+      }
+      if (raw.rawPlaylistId === 'LM') {
+        if (!result.likedRaw) result.likedRaw = raw;
+        continue;
+      }
+      if (seen[raw.rawPlaylistId]) continue;
+      seen[raw.rawPlaylistId] = true;
+      const owned = playlistOwnedFromMenuItem(renderer, raw.rawPlaylistId);
+      raw.kind = owned ? 'created' : 'collected';
+      raw.subscribed = !owned;
+      if (owned && (!raw.creatorName || raw.creatorName === 'YouTube Music') && acc && acc.nickname) {
+        raw.creatorName = acc.nickname;
+      }
+      accountPlaylistMeta[raw.rawPlaylistId] = {
+        kind: raw.kind, subscribed: raw.subscribed, name: raw.name, creatorName: raw.creatorName,
+      };
+      result.items.push(raw);
+      recognized++;
+    }
+    return { recognized: recognized, unknown: unknown, token: token };
+  }
+  const firstContents = shelf.items !== undefined ? asList(shelf.items) : asList(shelf.contents);
+  const first = collectContents(firstContents);
+  if (first.unknown > 0 && first.recognized === 0) {
+    throw yerr('读取账号歌单失败：接口返回的节点无法识别，请稍后重试', 'parse');
+  }
+  let token = first.token || shelfContinuationToken(shelf);
+  let pages = 0;
+  while (token && result.items.length < targetCount) {
+    if (seenTokens[token]) {
+      hostLog('playlist.user 分页异常：续页标记重复');
+      throw yerr('读取账号歌单分页失败：续页标记重复，请稍后重试', 'parse');
+    }
+    if (pages >= MAX_PLAYLIST_PAGES) {
+      hostLog('playlist.user 分页超过上限 pages=' + pages);
+      throw yerr('读取账号歌单分页未完成（分页过多），请稍后重试', 'parse');
+    }
+    seenTokens[token] = true;
+    pages++;
+    let pageRes;
+    try {
+      pageRes = await ytApi('browse', { continuation: token });
+    } catch (e) {
+      hostLog('playlist.user 分页失败 page=' + pages + '：' + shortMsg(e));
+      if (e && e.authInvalid) throw e;
+      throw yerr('读取账号歌单分页失败（第 ' + (pages + 1) + ' 页），请稍后重试：' + shortMsg(e), (e && e.ytTag) || 'network');
+    }
+    const cp = extractContinuationPayload(pageRes);
+    const page = collectContents(cp.items);
+    token = cp.token || page.token || '';
+    if (page.unknown > 0 && page.recognized === 0) {
+      hostLog('playlist.user 分页节点无法识别 page=' + pages);
+      throw yerr('读取账号歌单分页失败：接口返回的节点无法识别，请稍后重试', 'parse');
+    }
+    if (page.recognized === 0 && page.unknown === 0 && token) {
+      hostLog('playlist.user 分页异常：后续页为空但仍有续页标记 page=' + pages);
+      throw yerr('读取账号歌单分页异常（后续页为空），请稍后重试', 'parse');
+    }
+    if (page.recognized === 0 && !token) break;
+  }
+  if (token && result.items.length < targetCount) {
+    hostLog('playlist.user 分页未完成：已收集=' + result.items.length + ' 目标=' + targetCount);
+    throw yerr('读取账号歌单分页未完成（数据未加载完整），请稍后重试', 'parse');
+  }
+  return result;
+}
+async function buildLikedPlaylistRaw(acc, gridLikedRaw) {
+  const grid = asMap(gridLikedRaw);
+  const raw = {
+    rawPlaylistId: 'LM',
+    name: '喜欢的歌曲',
+    coverUrl: toStr(grid.coverUrl || ''),
+    creatorName: acc && acc.nickname ? acc.nickname : 'YouTube Music',
+    trackCount: toInt(grid.trackCount, 0),
+    kind: 'liked',
+    subscribed: false,
+  };
+  try {
+    const h = await fetchLikedPlaylistHeader(false);
+    if (h) {
+      if (h.coverUrl) raw.coverUrl = h.coverUrl;
+      if (h.trackCount) raw.trackCount = h.trackCount;
+    }
+  } catch (e) {
+    if (e && e.authInvalid) throw e;
+    hostLog('playlist.user 读取喜欢的歌曲歌单信息失败：' + shortMsg(e));
+    throw yerr('读取“喜欢的歌曲”歌单信息失败，请稍后重试：' + shortMsg(e), (e && e.ytTag) || 'network');
+  }
+  accountPlaylistMeta['LM'] = {
+    kind: 'liked', subscribed: false, name: raw.name, creatorName: raw.creatorName,
+  };
+  return raw;
+}
+async function playlistUser(params) {
+  const p = asMap(params);
+  const offset = Math.max(0, toInt(p.offset, 0));
+  const limit = Math.max(1, Math.min(200, toInt(p.limit, 100)));
+  const acc = await requireLoginAccount('读取账号歌单');
+  const accountTarget = Math.max(0, offset + limit - 1);
+  const lib = await fetchAccountPlaylistsRaw(acc, accountTarget);
+  const likedRaw = await buildLikedPlaylistRaw(acc, lib.likedRaw);
+  const combined = [likedRaw].concat(lib.items);
+  const dtos = [];
+  for (let i = offset; i < combined.length && i < offset + limit; i++) {
+    const d = dtoPlaylist(combined[i]);
+    if (d) dtos.push(d);
+  }
+  hostLog('playlist.user 加载成功：liked + 账号歌单=' + lib.items.length + '，返回=' + dtos.length);
+  return dtos;
+}
+async function playlistLikedIds() {
+  await requireLoginAccount('读取喜欢的歌曲');
+  if (likedIdsCache.ids && Date.now() - likedIdsCache.ts < 60 * 1000) {
+    return likedIdsCache.ids.slice();
+  }
+  const detail = await fetchPlaylistRawDetail('LM');
+  const out = [];
+  const seen = {};
+  for (let i = 0; i < detail.tracks.length; i++) {
+    const vid = detail.tracks[i] && detail.tracks[i].videoId;
+    if (!vid) continue;
+    const n = idFor('v', vid);
+    if (!n || seen[n]) continue;
+    seen[n] = true;
+    out.push(n);
+  }
+  likedIdsCache.ids = out;
+  likedIdsCache.ts = Date.now();
+  hostLog('playlist.likedIds 加载成功：' + out.length + ' 首');
+  return out.slice();
+}
+function parseLikeValue(v) {
+  if (v === undefined || v === null) return true;
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') return v !== 0;
+  const s = toStr(v).trim().toLowerCase();
+  if (s === 'false' || s === '0' || s === 'no' || s === 'unlike') return false;
+  return true;
+}
+function applyLocalLikeState(id, videoId, liked) {
+  if (likedIdsCache.ids) {
+    const next = likedIdsCache.ids.filter(function (x) { return x !== id; });
+    if (liked) next.unshift(id);
+    likedIdsCache.ids = next;
+    likedIdsCache.ts = Date.now();
+  }
+  const cached = playlistCache['LM'];
+  if (!cached) return;
+  if (!liked) {
+    const before = cached.tracks.length;
+    cached.tracks = cached.tracks.filter(function (t) { return t && t.videoId !== videoId; });
+    if (before !== cached.tracks.length && cached.rawPlaylist) {
+      const tc = toInt(cached.rawPlaylist.trackCount, 0);
+      cached.rawPlaylist.trackCount = tc > 0 ? Math.max(0, tc - 1) : cached.tracks.length;
+    }
+    return;
+  }
+  const existing = cached.tracks.some(function (t) { return t && t.videoId === videoId; });
+  if (existing) return;
+  const rawTrack = trackCache[videoId];
+  if (rawTrack && cached.complete) {
+    cached.tracks.unshift(rawTrack);
+    if (cached.rawPlaylist) {
+      const tc = toInt(cached.rawPlaylist.trackCount, 0);
+      cached.rawPlaylist.trackCount = tc > 0 ? tc + 1 : cached.tracks.length;
+    }
+  } else {
+    delete playlistCache['LM'];
+  }
+}
+async function likeSet(idValue, likeValue) {
+  const id = toInt(idValue, 0);
+  const liked = parseLikeValue(likeValue);
+  await requireLoginAccount(liked ? '喜欢歌曲' : '取消喜欢歌曲');
+  const videoId = id > 0 ? rawFor(id, 'v') : '';
+  if (!videoId) {
+    throw yerr('歌曲不可用或歌曲 ID 已失效，请重新搜索后再试', 'unavailable');
+  }
+  const endpoint = liked ? 'like/like' : 'like/removelike';
+  let res;
+  try {
+    res = await ytApi(endpoint, { target: { videoId: videoId } });
+  } catch (e) {
+    if (e && e.authInvalid) throw e;
+    const detail = msgOf(e);
+    if (/video not found|not found|unavailable|private|removed|invalid.*video|video.*invalid|blocked|not available|available in your country|copyright|不可用|下架|不存在|无权访问|版权|地区/i.test(detail)) {
+      hostLog('like.set 歌曲不可用或已下架 videoId=' + videoId + '，liked=' + liked + '：' + shortMsg(e));
+      throw yerr('歌曲不可用或已下架，无法' + (liked ? '喜欢' : '取消喜欢') + '：' + shortMsg(e), 'unavailable');
+    }
+    hostLog('like.set 失败 videoId=' + videoId + '，liked=' + liked + '：' + shortMsg(e));
+    throw yerr((liked ? '喜欢歌曲' : '取消喜欢歌曲') + '失败，请稍后重试：' + shortMsg(e), (e && e.ytTag) || 'api');
+  }
+  if (findFirstObject(asMap(res), ['showEngagementPanelEndpoint'], 10)) {
+    hostLog('like.set 响应要求账号验证 videoId=' + videoId + '，liked=' + liked);
+    throw yerr('YouTube Music 要求先完成账号验证才能' + (liked ? '喜欢' : '取消喜欢') + '歌曲，请在官方客户端完成验证后重试', 'api');
+  }
+  applyLocalLikeState(id, videoId, liked);
+  hostLog('like.set 成功 videoId=' + videoId + '，liked=' + liked);
+  return { ok: true, id: id, liked: liked };
+}
 async function fetchPlaylistRawDetail(rawInput, maxTracks) {
   const raw = normalizePlaylistRawId(rawInput);
   if (!raw) throw yerr('歌单 ID 无效', 'input');
-  const limit = Math.max(1, Math.min(500, toInt(maxTracks, 500)));
+  const limit = playlistFetchLimit(maxTracks);
   const cached = playlistCache[raw];
   if (cached && Date.now() - cached.ts < 2 * 60 * 1000
     && (cached.complete || cached.tracks.length >= limit)) {
@@ -3441,47 +3775,101 @@ async function fetchPlaylistRawDetail(rawInput, maxTracks) {
   addTracks(parsed.tracks);
   let token = parsed.token || '';
   let pages = 0;
-  while (token && tracks.length < limit && pages < 20) {
+  let complete = false;
+  while (true) {
+    if (!token) {
+      complete = true;
+      break;
+    }
+    if (tracks.length >= limit) {
+      complete = false;
+      break;
+    }
+    if (pages >= MAX_PLAYLIST_PAGES) {
+      hostLog('playlist 分页超过上限 raw=' + raw + ' pages=' + pages + ' tracks=' + tracks.length);
+      throw yerr('歌单分页过多，未能完整加载（已加载 ' + tracks.length + ' 首），请稍后重试', 'parse');
+    }
     const prev = token;
-    const res2 = await ytApi('browse', { continuation: token });
+    pages++;
+    let res2;
+    try {
+      res2 = await ytApi('browse', { continuation: token });
+    } catch (e) {
+      hostLog('playlist 分页失败 raw=' + raw + ' page=' + pages + '：' + shortMsg(e));
+      if (e && e.authInvalid) throw e;
+      throw yerr('歌单分页加载失败（第 ' + (pages + 1) + ' 页），请稍后重试：' + shortMsg(e), (e && e.ytTag) || 'network');
+    }
     const payload = extractContinuationPayload(res2);
     const pageTracks = [];
+    let trackLikeCount = 0;
     for (let i = 0; i < payload.items.length; i++) {
+      const it = asMap(payload.items[i]);
+      if (it.continuationItemRenderer) continue;
+      if (it.musicResponsiveListItemRenderer || it.musicTwoRowItemRenderer || it.musicMultiRowListItemRenderer) trackLikeCount++;
       const t = rawTrackFromShelfItem(payload.items[i], { albumName: '' });
       if (t) pageTracks.push(t);
     }
+    if (trackLikeCount > 0 && pageTracks.length === 0) {
+      hostLog('playlist 分页解析失败 raw=' + raw + ' page=' + pages + ' 曲目节点无法识别');
+      throw yerr('歌单分页解析失败（第 ' + (pages + 1) + ' 页曲目无法识别），请稍后重试', 'parse');
+    }
     const before = tracks.length;
     addTracks(pageTracks);
-    pages++;
-    if (!payload.token || payload.token === prev || tracks.length === before && !pageTracks.length) {
+    const next = payload.token || '';
+    if (!next) {
+      complete = true;
       token = '';
       break;
     }
-    token = payload.token;
+    if (next === prev) {
+      hostLog('playlist 分页异常 raw=' + raw + ' 续页标记重复 page=' + pages);
+      throw yerr('歌单分页异常（续页标记重复），请稍后重试', 'parse');
+    }
+    if (tracks.length === before && pageTracks.length === 0) {
+      hostLog('playlist 分页异常 raw=' + raw + ' 第 ' + (pages + 1) + ' 页为空但仍有续页');
+      throw yerr('歌单分页异常（第 ' + (pages + 1) + ' 页为空但仍有续页），请稍后重试', 'parse');
+    }
+    token = next;
   }
-  const complete = !token;
   if (!header.hasHeader && !tracks.length) {
     throw yerr('未找到该歌单（可能已删除、设为私密或当前账号无权访问）', 'not_found');
   }
-  let name = header.name;
+  let name = raw === 'LM' ? '喜欢的歌曲' : header.name;
   let cover = header.coverUrl;
   if (!name) {
     for (let i = 0; i < tracks.length; i++) {
       if (tracks[i].albumName) { name = tracks[i].albumName; break; }
     }
   }
-  if (!name) name = 'YouTube Music 歌单';
+  if (!name) name = raw === 'LM' ? '喜欢的歌曲' : 'YouTube Music 歌单';
   if (!cover) {
     for (let i = 0; i < tracks.length; i++) {
       if (tracks[i].coverUrl) { cover = tracks[i].coverUrl; break; }
     }
   }
+  const meta = accountPlaylistMeta[raw];
+  let kind = 'other';
+  let subscribed = false;
+  let creatorName = header.creatorName || 'YouTube Music';
+  if (raw === 'LM') {
+    kind = 'liked';
+    subscribed = false;
+    if (meta && meta.creatorName) creatorName = meta.creatorName;
+  } else if (meta) {
+    kind = normalizePlaylistKind(meta.kind);
+    subscribed = kind === 'collected';
+    if (meta.creatorName && (!creatorName || creatorName === 'YouTube Music')) creatorName = meta.creatorName;
+  } else if (header.owned) {
+    kind = 'created';
+  }
   const rawPlaylist = {
     rawPlaylistId: raw,
     name: name,
     coverUrl: cover,
-    creatorName: header.creatorName || 'YouTube Music',
+    creatorName: creatorName,
     trackCount: header.trackCount || tracks.length,
+    kind: kind,
+    subscribed: subscribed,
   };
   const value = {
     ts: Date.now(),
@@ -3497,7 +3885,7 @@ async function playlistDetail(id) {
   if (pid <= 0) throw yerr('歌单 ID 无效', 'input');
   const raw = rawFor(pid, 'p');
   if (!raw) throw yerr('歌单 ID 已失效，请重新搜索或刷新列表', 'stale');
-  const detail = await fetchPlaylistRawDetail(raw, 500);
+  const detail = await fetchPlaylistRawDetail(raw);
   const info = dtoPlaylist(detail.rawPlaylist);
   if (info) info.trackCount = detail.rawPlaylist.trackCount || detail.tracks.length;
   return { info: info, tracks: dtoTracks(detail.tracks) };
@@ -3509,10 +3897,10 @@ async function playlistTracks(pidValue, offset, limit) {
   if (!raw) throw yerr('歌单 ID 已失效，请重新搜索或刷新列表', 'stale');
   const off = Math.max(0, toInt(offset, 0));
   const lim = Math.max(1, Math.min(100, toInt(limit, 30)));
-  const detail = await fetchPlaylistRawDetail(raw, Math.min(500, off + lim));
+  const detail = await fetchPlaylistRawDetail(raw, off + lim);
   const slice = detail.tracks.slice(off, off + lim);
   const total = detail.rawPlaylist.trackCount || detail.tracks.length;
-  const hasMore = !detail.complete && off + slice.length < 500 ? true : (off + slice.length < detail.tracks.length);
+  const hasMore = !detail.complete ? true : (off + slice.length < detail.tracks.length);
   return { items: dtoTracks(slice), total: total, hasMore: hasMore };
 }
 async function hotPlaylists(offset, limit) {
@@ -4172,6 +4560,18 @@ async function authAccount() {
   }
   return acc;
 }
+async function requireLoginAccount(actionText) {
+  const action = clean(toStr(actionText)) || '执行该操作';
+  if (!hasCookieCredential()) {
+    throw yerr('请先使用 Cookie 登录 YouTube Music 后' + action + '。' + cookieHelpText(), 'auth');
+  }
+  const acc = await authAccount();
+  if (!acc || !acc.loggedIn) {
+    hostLog(action + ' 登录状态已失效或 Cookie 已过期，未返回空结果，请重新登录');
+    throw yerr('登录状态已失效或 Cookie 已过期，请重新登录 YouTube Music 后' + action + '。' + cookieHelpText(), 'auth');
+  }
+  return acc;
+}
 async function authLoginCookie(raw) {
   const cleaned = sanitizeCookie(normalizeCookieInput(raw));
   if (!cleaned) {
@@ -4638,16 +5038,17 @@ async function dispatchInner(method, params) {
     case 'playlist.hot':
       return await hotPlaylists(i('offset'), i('limit', 30));
     case 'playlist.user':
-      throw yerr('YouTube Music 插件歌单能力为只读浏览，暂不支持读取账号歌单列表（仅支持公开歌单详情、曲目分页与热门/榜单歌单）', 'unsupported');
+      return await playlistUser(p);
     case 'playlist.likedIds':
-      throw yerr('YouTube Music 插件歌单能力为只读浏览，暂不支持读取账号收藏歌曲列表', 'unsupported');
+      return await playlistLikedIds();
+    case 'like.set':
+      return await likeSet(p.id !== undefined ? p.id : p.songId, p.like !== undefined ? p.like : p.liked);
     case 'playlist.create':
     case 'playlist.subscribe':
     case 'playlist.update':
     case 'playlist.delete':
     case 'playlist.reorder':
-    case 'like.set':
-      throw yerr('YouTube Music 插件歌单能力仅为只读：不支持创建、收藏、编辑、删除、排序歌单或喜欢/取消喜欢歌曲', 'readonly');
+      throw yerr('YouTube Music 插件歌单能力仅为只读：不支持创建、收藏、编辑、删除或排序歌单（支持读取账号歌单、喜欢歌单与红心操作）', 'readonly');
     case 'recommend.playlists':
       return await recommendPlaylists();
     case 'recommend.daily':
